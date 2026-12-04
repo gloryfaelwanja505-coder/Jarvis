@@ -1,11 +1,19 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+AI_PROVIDER_MODEL_FIELDS = {
+    "openai": "openai_model",
+    "deepseek": "deepseek_model",
+    "gemini": "gemini_model",
+    "groq": "groq_model",
+    "ollama": "ollama_model",
+}
 
 
 class Settings(BaseSettings):
@@ -23,6 +31,10 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
     ]
     calling_access_token: SecretStr | None = None
+    auth_password: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("JARVIS_AUTH_PASSWORD"),
+    )
     default_timezone: str = "Africa/Nairobi"
     call_ring_timeout_seconds: int = Field(default=30, ge=5, le=180)
     require_https: bool = False
@@ -32,9 +44,17 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("DEFAULT_AI_PROVIDER", "JARVIS_AI_PROVIDER"),
     )
-    ai_fallback_enabled: bool = Field(
+    local_only: bool = Field(
         default=True,
-        validation_alias=AliasChoices("AI_FALLBACK_ENABLED", "JARVIS_AI_FALLBACK_ENABLED"),
+        validation_alias=AliasChoices("LOCAL_ONLY", "JARVIS_LOCAL_ONLY"),
+    )
+    ai_fallback_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ALLOW_CLOUD_FALLBACK",
+            "AI_FALLBACK_ENABLED",
+            "JARVIS_AI_FALLBACK_ENABLED",
+        ),
     )
     ai_request_timeout: float = Field(
         default=60,
@@ -102,6 +122,22 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
+    @model_validator(mode="after")
+    def validate_ai_privacy(self) -> "Settings":
+        supported = {"auto", *AI_PROVIDER_MODEL_FIELDS}
+        if self.ai_provider not in supported:
+            raise ValueError("JARVIS_AI_PROVIDER must name a supported AI provider.")
+        if self.default_ai_provider is not None and self.default_ai_provider not in supported:
+            raise ValueError("DEFAULT_AI_PROVIDER must name a supported AI provider.")
+        if self.local_only:
+            if self.ai_fallback_enabled:
+                raise ValueError("Cloud fallback cannot be enabled while LOCAL_ONLY=true.")
+            if self.ai_provider != "ollama":
+                raise ValueError("Select JARVIS_AI_PROVIDER=ollama while LOCAL_ONLY=true.")
+            if self.default_ai_provider not in (None, "ollama"):
+                raise ValueError("Select DEFAULT_AI_PROVIDER=ollama while LOCAL_ONLY=true.")
+        return self
+
     @property
     def effective_ai_provider(self) -> str:
         return (self.default_ai_provider or self.ai_provider).lower().strip()
@@ -135,6 +171,13 @@ class Settings(BaseSettings):
         return (
             self.calling_access_token is not None
             and len(self.calling_access_token.get_secret_value()) >= 32
+        )
+
+    @property
+    def auth_configured(self) -> bool:
+        return (
+            self.auth_password is not None
+            and len(self.auth_password.get_secret_value()) >= 12
         )
 
     @property

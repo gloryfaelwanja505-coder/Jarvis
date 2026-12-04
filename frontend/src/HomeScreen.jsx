@@ -9,8 +9,6 @@ const DEFAULT_CHIPS = [
   { label: "System controls", icon: "system" },
 ];
 
-const ADMIN_COMMAND = { label: "Run a command…", group: "Admin", badge: "HIGH", icon: "lock", admin: true };
-
 const COMMANDS = [
   { label: "Open Spotify", group: "Apps" },
   { label: "Open Slack", group: "Apps" },
@@ -19,8 +17,6 @@ const COMMANDS = [
   { label: "Set reminder: ship tonight", group: "Reminders" },
   { label: "Mute microphone", group: "System" },
   { label: "Toggle night mode", group: "System" },
-  ADMIN_COMMAND,
-  { label: "Restart background sync", group: "Admin" },
 ];
 
 function Icon({ name, size = 22 }) {
@@ -91,21 +87,8 @@ function Rail({ onNavigate, onOpenActivity, activeWorkspace }) {
   );
 }
 
-function TrustPill({ status, onOpen }) {
-  const text = {
-    unverified: "Admin unverified",
-    verifying: "Verifying…",
-    locked: "Locked",
-  };
-
-  return (
-    <button type="button" className={`trust-pill trust-pill--${status}`} onClick={onOpen} aria-label={`Trust status: ${text[status]}`}>
-      {status === "unverified" && <Icon name="shield" size={14} />}
-      {status === "verifying" && <span className="trust-dot" />}
-      {status === "locked" && <Icon name="lock" size={13} />}
-      <span>{text[status]}</span>
-    </button>
-  );
+function SessionPill() {
+  return <span className="trust-pill trust-pill--verified" aria-label="Signed in to JARVIS">Signed in</span>;
 }
 
 function ModelMenu({ models, activeModel, provider, open, onSelect, onClose }) {
@@ -125,7 +108,7 @@ function ModelMenu({ models, activeModel, provider, open, onSelect, onClose }) {
   );
 }
 
-function TopBar({ health, models, onSelectModel, trustState, onOpenTrust, onStop }) {
+function TopBar({ health, models, onSelectModel, onStop, onLogout }) {
   const [now, setNow] = useState(() => new Date());
   const [pickerOpen, setPickerOpen] = useState(false);
   const model = health?.model || "Model unavailable";
@@ -151,7 +134,8 @@ function TopBar({ health, models, onSelectModel, trustState, onOpenTrust, onStop
       <time className="home-date" dateTime={now.toISOString()}>{date}</time>
       <div className="home-actions-right">
         <button className="stop-button" type="button" aria-label="Stop" onClick={onStop}><Icon name="stop" size={14} />Stop</button>
-        <TrustPill status={trustState} onOpen={onOpenTrust} />
+        <SessionPill />
+        <button type="button" className="session-logout" onClick={onLogout}>Sign out</button>
         <div className="model-control">
           <button className="model-pill" type="button" aria-expanded={pickerOpen} onClick={() => setPickerOpen((open) => !open)}>
             <span className={`model-dot ${health?.status === "ok" ? "is-ready" : ""}`} />
@@ -268,272 +252,6 @@ function ActivityDrawer({ open, onClose, history, onOpenConversation }) {
           {!rows.length && <p className="recent-empty">No saved conversations yet.</p>}
         </div>
       </aside>
-    </div>
-  );
-}
-
-function VerifyPanel({ open, onClose }) {
-  const [cameraError, setCameraError] = useState("");
-  const [pinEntry, setPinEntry] = useState("");
-  const [pinFeedback, setPinFeedback] = useState("");
-  const [pinStatus, setPinStatus] = useState("input");
-  const videoRef = useRef(null);
-  const pinInputRef = useRef(null);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    if (open) {
-      setPinEntry("");
-      setPinFeedback("");
-      setPinStatus("input");
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (pinEntry.length === 4 && pinStatus === "input") {
-      setPinStatus("verifying");
-    }
-  }, [pinEntry, pinStatus]);
-
-  useEffect(() => {
-    if (pinStatus !== "verifying") return undefined;
-    const timer = window.setTimeout(() => {
-      setPinEntry("");
-      setPinFeedback("Demo only — no PIN was checked. Admin actions remain unverified.");
-      setPinStatus("verified");
-    }, 2650);
-    return () => window.clearTimeout(timer);
-  }, [pinStatus]);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    let active = true;
-    let stream;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError("Camera access is unavailable in this browser.");
-      return undefined;
-    }
-
-    setCameraError("");
-    navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false })
-      .then((cameraStream) => {
-        if (!active) {
-          cameraStream.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        stream = cameraStream;
-        if (videoRef.current) videoRef.current.srcObject = cameraStream;
-      })
-      .catch((error) => {
-        if (!active) return;
-        setCameraError(error.name === "NotAllowedError"
-          ? "Camera permission was denied. Allow camera access to continue."
-          : "Could not open the camera. Check that it is connected and available.");
-      });
-
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") onCloseRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      active = false;
-      window.removeEventListener("keydown", onKeyDown);
-      stream?.getTracks().forEach((track) => track.stop());
-      if (videoRef.current) videoRef.current.srcObject = null;
-    };
-  }, [open]);
-
-  if (!open) return null;
-
-  return (
-    <div className="verification-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="verification-ambient" aria-hidden="true">
-        <span className="verification-hud-ring verification-hud-ring--outer" />
-        <span className="verification-hud-ring verification-hud-ring--inner" />
-        <span className="verification-light-ribbon verification-light-ribbon--amber" />
-        <span className="verification-light-ribbon verification-light-ribbon--cyan" />
-        <span className="verification-light-ribbon verification-light-ribbon--emerald" />
-      </div>
-      <section className="verification-panel" role="dialog" aria-modal="true" aria-label="Verification panel">
-        <div className="verification-header">
-          <div>
-            <span className="mono-label">VERIFY</span>
-            <h2>Confirm it is you</h2>
-          </div>
-          <button type="button" className="panel-close" aria-label="Close verification" onClick={onClose}><Icon name="x" size={18} /></button>
-        </div>
-
-        <div className="verification-grid">
-          <div className="verify-card">
-            <div className="verify-card-head">
-              <span className="mono-label">Face</span>
-              <span className="verify-state">Not configured</span>
-            </div>
-            <div className="face-visual">
-              <div className="camera-preview">
-                <video ref={videoRef} className="camera-feed" autoPlay muted playsInline aria-label="Live camera preview" />
-                <div className="camera-ring" />
-              </div>
-            </div>
-            <p>Look at the camera</p>
-            <small>Turn your head left, then blink</small>
-            {cameraError && <small className="camera-error" role="alert">{cameraError}</small>}
-            <div className="pin-steps"><span>Camera preview</span><span>Face matching unavailable</span></div>
-            <button type="button" disabled>Face verification unavailable</button>
-          </div>
-
-          <div className="verify-card">
-            <div className="verify-card-head">
-              <span className="mono-label">Voice</span>
-              <span className="verify-state">Not configured</span>
-            </div>
-            <div className="voice-wave-wrap" aria-label="Voice waveform">
-              {[...Array(18)].map((_, index) => (<span key={index} style={{ height: `${16 + ((index * 7) % 10) * 5}px` }} />))}
-            </div>
-            <p>Read this phrase aloud</p>
-            <strong>Voice matching is not configured.</strong>
-            <button type="button" disabled>Voice verification unavailable</button>
-          </div>
-
-          <div className={`verify-card pin-card pin-card--${pinStatus}`}>
-            <div className="verify-card-head">
-              <span className="mono-label">PIN</span>
-              <span className="verify-state">{pinStatus === "verified" ? "Demo state" : "Not configured"}</span>
-            </div>
-            <p className="pin-stage-title" aria-live="polite">
-              {pinStatus === "verifying" ? "Verifying Code..." : pinStatus === "verified" ? "Verified Successfully" : "Verify PIN"}
-            </p>
-            <div className="pin-code-stage">
-              <button
-                type="button"
-                className="pin-slots"
-                aria-label="Enter four-digit PIN"
-                onClick={() => pinInputRef.current?.focus()}
-                disabled={pinStatus !== "input"}
-              >
-                {[0, 1, 2, 3].map((index) => (
-                  <span className={`pin-slot ${pinEntry.length > index ? "is-filled" : ""}`} key={index}>
-                    <span className="pin-slot-digit">{pinEntry[index] || ""}</span>
-                  </span>
-                ))}
-              </button>
-              <input
-                ref={pinInputRef}
-                className="pin-native-input"
-                aria-label="PIN"
-                type="password"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={4}
-                value={pinEntry}
-                disabled={pinStatus !== "input"}
-                onChange={(event) => {
-                  setPinEntry(event.target.value.replace(/\D/g, "").slice(0, 4));
-                  setPinFeedback("");
-                }}
-              />
-              <div className="pin-security-mark" aria-hidden="true">
-                <Icon name={pinStatus === "verified" ? "check" : "shield"} size={28} />
-              </div>
-            </div>
-            <div className="pin-grid">
-              {[1,2,3,4,5,6,7,8,9,0].map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  className="pin-key"
-                  aria-label={`Enter PIN digit ${value}`}
-                  disabled={pinStatus !== "input" || pinEntry.length >= 4}
-                  onClick={() => {
-                    setPinEntry((current) => current.length < 4 ? `${current}${value}` : current);
-                    setPinFeedback("");
-                  }}
-                >
-                  {value}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="pin-submit"
-              disabled={pinStatus !== "input" || pinEntry.length < 4}
-              onClick={() => {
-                if (pinEntry.length === 4) setPinStatus("verifying");
-              }}
-            >
-              {pinStatus === "verifying" && <span className="pin-spinner" aria-hidden="true" />}
-              {pinStatus === "verifying" ? "Verifying Code..." : pinStatus === "verified" ? <><Icon name="check" size={16} /> Verified &amp; Secured</> : "Verify PIN"}
-            </button>
-            {pinFeedback && <small className="pin-feedback" role="alert">{pinFeedback}</small>}
-          </div>
-        </div>
-
-        <div className="verify-rule">No verification method is configured. Admin actions remain unverified.</div>
-        <div className="verification-footer"><span><Icon name="lock" size={12} /> Face and voice data stay on this device.</span></div>
-      </section>
-    </div>
-  );
-}
-
-function ConfirmCard({ open, action, onConfirm, onCancel }) {
-  if (!open || !action) return null;
-
-  const [progress, setProgress] = useState(0);
-  const [holding, setHolding] = useState(false);
-
-  useEffect(() => {
-    if (!holding || !action.highRisk) return undefined;
-    const frame = window.requestAnimationFrame(function tick() {
-      setProgress((value) => {
-        const next = Math.min(1, value + 0.04);
-        if (next >= 1) {
-          onConfirm();
-          return 1;
-        }
-        window.requestAnimationFrame(tick);
-        return next;
-      });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [holding, action.highRisk, onConfirm]);
-
-  useEffect(() => {
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") onCancel();
-      if (event.key === "Enter" && !action.highRisk) onConfirm();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [action, onCancel, onConfirm]);
-
-  const targetText = action.targets?.slice(0, 3).join(", ") || "This device";
-
-  return (
-    <div className="confirm-overlay" role="alertdialog" aria-live="assertive">
-      <div className="confirm-card" style={{ borderColor: action.highRisk ? "var(--danger-red)" : "var(--accent-green)" }}>
-        <div className="confirm-header">
-          <span className={`tier-badge ${action.highRisk ? "high" : "low"}`}>{action.highRisk ? "HIGH" : "LOW"}</span>
-          <h3>{action.title}</h3>
-        </div>
-        <p className="confirm-description">{action.description}</p>
-        <div className="confirm-targets"><span>{targetText}</span>{action.targets?.length > 3 && <span>+{action.targets.length - 3} more</span>}</div>
-        <div className="confirm-source">Requested by: you (voice)</div>
-        <div className="confirm-actions">
-          {action.highRisk ? (
-            <button type="button" className="confirm-button high" onMouseDown={() => setHolding(true)} onMouseUp={() => setHolding(false)} onMouseLeave={() => setHolding(false)}>
-              <span className="confirm-ring" style={{ background: `conic-gradient(var(--danger-red) ${progress * 360}deg, rgba(255,255,255,0.12) ${progress * 360}deg)` }} />
-              Hold to confirm
-            </button>
-          ) : (
-            <button type="button" className="confirm-button low" onClick={onConfirm}>Confirm</button>
-          )}
-          <button type="button" className="cancel-button" onClick={onCancel}>Cancel</button>
-        </div>
-      </div>
     </div>
   );
 }
@@ -808,14 +526,12 @@ export default function HomeScreen({
   onSendMessage,
   onError,
   onDismissError,
+  onLogout,
+  onStopMessage,
 }) {
   const [now, setNow] = useState(() => new Date());
   const [commandOpen, setCommandOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
-  const trustState = "unverified";
-  const [verificationOpen, setVerificationOpen] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [confirmAction, setConfirmAction] = useState(null);
   const [demoState, setDemoState] = useState("idle");
   const [actionPrompt, setActionPrompt] = useState("Which app?");
   const [messageDraft, setMessageDraft] = useState("");
@@ -846,8 +562,6 @@ export default function HomeScreen({
       } else if (event.key === "Escape") {
         setCommandOpen(false);
         setActivityOpen(false);
-        setVerificationOpen(false);
-        setConfirmOpen(false);
         if (["listening", "thinking", "speaking"].includes(effectiveState)) {
           setDemoState("stopped");
           setTimeout(() => setDemoState("idle"), 600);
@@ -914,26 +628,13 @@ export default function HomeScreen({
   };
 
   const handleStop = () => {
+    onStopMessage?.();
     setDemoState("stopped");
     setActionPrompt("Stopped");
     setTimeout(() => {
       setDemoState("idle");
       setActionPrompt("Which app?");
     }, 600);
-  };
-
-  const handleAdminCommand = (label) => {
-    if (label.includes("Run a command")) {
-      setConfirmAction({
-        title: "Run a command",
-        description: "This will launch a shell command in the terminal for your account.",
-        targets: ["bash", "jarvis-admin"],
-        highRisk: true,
-      });
-      setConfirmOpen(true);
-      return;
-    }
-    handleChipAction(label);
   };
 
   const submitTextMessage = (event) => {
@@ -949,7 +650,7 @@ export default function HomeScreen({
       <div className="home-backdrop" aria-hidden="true" />
       <Rail onNavigate={onNavigate} onOpenActivity={() => setActivityOpen(true)} activeWorkspace={activeWorkspace} />
       <div className="home-main">
-        <TopBar health={health} models={aiStatus?.models || []} onSelectModel={onSelectModel} trustState={trustState} onOpenTrust={() => setVerificationOpen(true)} onStop={handleStop} />
+        <TopBar health={health} models={aiStatus?.models || []} onSelectModel={onSelectModel} onStop={handleStop} onLogout={onLogout} />
         <div className={`home-center-stage ${activeWorkspace !== "Home" ? "is-workspace" : ""}`}>
           {activeWorkspace === "WhatsApp" ? (
             <WhatsAppWorkspace onBack={() => onNavigate("Home")} />
@@ -997,10 +698,7 @@ export default function HomeScreen({
             chips={DEFAULT_CHIPS}
             contextual={contextual}
             isLocked={isLocked}
-            onRunAction={(label) => {
-              if (label.includes("Run a command")) handleAdminCommand(label);
-              else handleChipAction(label);
-            }}
+            onRunAction={handleChipAction}
           />
           <form className="home-chat-composer" onSubmit={submitTextMessage}>
             <input
@@ -1016,12 +714,7 @@ export default function HomeScreen({
         </footer>}
       </div>
       <ActivityDrawer open={activityOpen} onClose={() => setActivityOpen(false)} history={history} onOpenConversation={onOpenConversation} />
-      <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} onRunAction={(label) => {
-        if (label.includes("Run a command")) handleAdminCommand(label);
-        else handleChipAction(label);
-      }} />
-      <VerifyPanel open={verificationOpen} onClose={() => setVerificationOpen(false)} />
-      <ConfirmCard open={confirmOpen} action={confirmAction} onConfirm={() => { setConfirmOpen(false); setActionPrompt("Action confirmed"); setTimeout(() => setActionPrompt("Which app?"), 1400); }} onCancel={() => setConfirmOpen(false)} />
+      <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} onRunAction={handleChipAction} />
       <BackgroundWakeListener
         enabled={backgroundEnabled}
         stream={backgroundStream}
@@ -1039,7 +732,7 @@ export default function HomeScreen({
           onBackgroundState?.(listening);
         }}
       />
-      <div aria-live="polite" className="sr-only">{effectiveState === "stopped" ? "Action stopped." : "Admin unverified."}</div>
+      <div aria-live="polite" className="sr-only">{effectiveState === "stopped" ? "Action stopped." : "Signed in."}</div>
     </main>
   );
 }

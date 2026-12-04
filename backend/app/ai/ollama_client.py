@@ -48,8 +48,16 @@ class OllamaClient:
         messages: list[dict[str, str]],
         model: str | None = None,
     ) -> str:
+        content, _ = await self.generate_with_usage(messages, model)
+        return content
+
+    async def generate_with_usage(
+        self,
+        messages: list[dict[str, str]],
+        model: str | None = None,
+    ) -> tuple[str, dict[str, int] | None]:
         try:
-            async with httpx.AsyncClient(timeout=90.0) as client:
+            async with httpx.AsyncClient(timeout=self.settings.ai_request_timeout) as client:
                 response = await client.post(
                     f"{self.base_url}/api/chat",
                     json={
@@ -61,12 +69,22 @@ class OllamaClient:
                 )
                 response.raise_for_status()
             body = response.json()
-            message = body.get("message", {}) if isinstance(body, dict) else {}
+            if not isinstance(body, dict):
+                raise OllamaUnavailable("Ollama returned an invalid response.")
+            message = body.get("message", {})
             content = message.get("content") if isinstance(message, dict) else None
             if not isinstance(content, str):
                 raise OllamaUnavailable("Ollama returned an invalid response.")
-            return content
-        except (httpx.HTTPError, ValueError, OllamaUnavailable) as exc:
+            usage = {
+                key: value
+                for key, value in (
+                    ("prompt_eval_count", body.get("prompt_eval_count")),
+                    ("eval_count", body.get("eval_count")),
+                )
+                if isinstance(value, int) and value >= 0
+            }
+            return content, usage or None
+        except (httpx.HTTPError, TypeError, ValueError, OllamaUnavailable) as exc:
             logger.exception("Ollama generation failed")
             raise OllamaUnavailable("Ollama could not complete the request.") from exc
 
@@ -75,8 +93,17 @@ class OllamaClient:
         messages: list[dict[str, str]],
         model: str | None = None,
     ) -> AsyncIterator[str]:
+        async for text, _ in self.stream_events(messages, model):
+            if text:
+                yield text
+
+    async def stream_events(
+        self,
+        messages: list[dict[str, str]],
+        model: str | None = None,
+    ) -> AsyncIterator[tuple[str, dict[str, int] | None]]:
         try:
-            async with httpx.AsyncClient(timeout=90.0) as client:
+            async with httpx.AsyncClient(timeout=self.settings.ai_request_timeout) as client:
                 async with client.stream(
                     "POST",
                     f"{self.base_url}/api/chat",
@@ -88,6 +115,7 @@ class OllamaClient:
                     },
                 ) as response:
                     response.raise_for_status()
+                    completed = False
                     async for line in response.aiter_lines():
                         if not line:
                             continue
@@ -101,10 +129,21 @@ class OllamaClient:
                         if text:
                             if not isinstance(text, str):
                                 raise OllamaUnavailable("Ollama returned non-text content.")
-                            yield text
+                            yield text, None
                         if body.get("done") is True:
-                            return
-                    raise OllamaUnavailable("Ollama ended the response before completion.")
+                            completed = True
+                            usage = {
+                                key: value
+                                for key, value in (
+                                    ("prompt_eval_count", body.get("prompt_eval_count")),
+                                    ("eval_count", body.get("eval_count")),
+                                )
+                                if isinstance(value, int) and value >= 0
+                            }
+                            yield "", usage or None
+                            break
+                    if not completed:
+                        raise OllamaUnavailable("Ollama ended the response before completion.")
         except OllamaUnavailable:
             raise
         except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:

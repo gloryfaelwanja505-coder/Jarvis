@@ -1,3 +1,5 @@
+import pytest
+
 from app.config import Settings
 
 
@@ -15,6 +17,18 @@ def test_local_ollama_is_the_default_chat_provider() -> None:
 
     assert settings.ai_provider == "ollama"
     assert settings.ollama_model == "llama3.2:1b"
+    assert settings.local_only is True
+    assert settings.ai_fallback_enabled is False
+
+
+def test_local_only_rejects_cloud_fallback() -> None:
+    with pytest.raises(ValueError, match="Cloud fallback cannot be enabled"):
+        Settings(_env_file=None, local_only=True, ai_fallback_enabled=True)
+
+
+def test_local_only_rejects_cloud_provider_selection() -> None:
+    with pytest.raises(ValueError, match="JARVIS_AI_PROVIDER=ollama"):
+        Settings(_env_file=None, local_only=True, ai_provider="openai")
 
 
 def test_deepseek_settings_use_standard_environment_variables(monkeypatch) -> None:

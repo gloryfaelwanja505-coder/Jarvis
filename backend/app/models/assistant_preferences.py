@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -12,6 +12,8 @@ class AssistantProfile(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     selected_model: Mapped[str] = mapped_column(String(160), nullable=False)
+    selected_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    provider_models: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict)
     personality: Mapped[str] = mapped_column(
         String(500), nullable=False, default="Warm, confident, concise, and helpful."
     )

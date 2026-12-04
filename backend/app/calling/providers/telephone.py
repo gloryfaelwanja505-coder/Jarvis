@@ -14,6 +14,7 @@ import httpx
 from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.ai.ai_manager import AIManager
 from app.calling.audio.speech_input import WhisperSpeechInput
 from app.calling.audio.speech_output import PiperSpeechOutput
 from app.calling.audio.voice_activity import VoiceActivityDetector
@@ -34,8 +35,9 @@ class TelephoneCallUncertain(TelephoneUnavailable):
 
 
 class TwilioTelephoneProvider:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, ai_manager: AIManager | None = None) -> None:
         self.settings = settings
+        self.ai_manager = ai_manager or AIManager(settings)
 
     @property
     def configured(self) -> bool:
@@ -133,7 +135,7 @@ class TwilioTelephoneProvider:
         await websocket.accept()
         speech_input = WhisperSpeechInput(self.settings)
         speech_output = PiperSpeechOutput(self.settings)
-        ai_engine = ConversationEngine(self.settings)
+        ai_engine = ConversationEngine(self.settings, self.ai_manager)
         detector = VoiceActivityDetector(sample_rate=8_000, threshold=0.018)
         history: deque[tuple[str, str]] = deque(maxlen=20)
         stream_id: str | None = None

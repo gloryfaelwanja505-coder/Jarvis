@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.calling.audio.speech_input import SpeechInputUnavailable
 from app.calling.audio.speech_output import SpeechOutputUnavailable
+from app.api.auth import has_authenticated_session, trusted_websocket_origin
 
 router = APIRouter()
 
@@ -56,6 +57,12 @@ async def transcribe_voice(
 
 @router.websocket("/voice/wake-word")
 async def listen_for_wake_word(websocket: WebSocket) -> None:
+    if not trusted_websocket_origin(websocket):
+        await websocket.close(code=4403, reason="Untrusted browser origin.")
+        return
+    if not has_authenticated_session(websocket):
+        await websocket.close(code=4401, reason="Sign in to JARVIS before connecting.")
+        return
     detector = websocket.app.state.audio_manager.wake_word
     if not detector.available:
         await websocket.close(code=1013, reason="Local wake-word model is not configured.")

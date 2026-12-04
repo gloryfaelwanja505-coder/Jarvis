@@ -1,3 +1,7 @@
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+
 from app.models import AssistantAction, AssistantActionAudit
 
 
@@ -63,8 +67,10 @@ def test_action_draft_validates_email_address(client) -> None:
     assert response.status_code == 422
 
 
-def test_ollama_model_list_and_selection_are_persisted(client) -> None:
+def test_ollama_model_list_and_selection_are_persisted(client, monkeypatch) -> None:
     client.app.state.settings.ai_provider = "ollama"
+    client.app.state.settings.default_ai_provider = "ollama"
+    client.app.state.ai_manager.router.settings = client.app.state.settings
 
     class FakeProviders:
         async def local_models(self):
@@ -79,6 +85,28 @@ def test_ollama_model_list_and_selection_are_persisted(client) -> None:
             return model
 
     client.app.state.ai_manager.providers = FakeProviders()
+    async def fake_status():
+        selected = {
+            "provider": "ollama",
+            "state": "connected",
+            "configured": True,
+            "available": True,
+            "model": "llama3.2:1b",
+            "models": ["llama3.2:1b", "qwen2.5:1.5b"],
+        }
+        return {
+            "providers": [selected],
+            "selected": selected,
+            "default_provider": "ollama",
+            "local_only": False,
+            "fallback_enabled": False,
+            "usage": {},
+            "usage_persistent": False,
+            "spending_limit_enforced": False,
+            "last_provider": None,
+        }
+
+    monkeypatch.setattr(client.app.state.ai_manager.router, "status", fake_status)
     status = client.get("/api/ai/status")
     assert status.status_code == 200
     assert status.json()["models"] == ["llama3.2:1b", "qwen2.5:1.5b"]
@@ -86,6 +114,63 @@ def test_ollama_model_list_and_selection_are_persisted(client) -> None:
     selected = client.put("/api/ai/model", json={"model": "qwen2.5:1.5b"})
     assert selected.status_code == 200
     assert selected.json()["model"] == "qwen2.5:1.5b"
+    with client.app.state.session_factory() as db:
+        from app.models import AssistantProfile
+
+        profile = db.get(AssistantProfile, 1)
+        assert profile.selected_provider == "ollama"
+        assert profile.provider_models["ollama"] == "qwen2.5:1.5b"
+
+
+def test_provider_and_model_selection_restore_after_restart(client, monkeypatch) -> None:
+    from app.main import create_app
+
+    settings = client.app.state.settings
+    settings.local_only = False
+    settings.default_ai_provider = "openai"
+    client.app.state.ai_manager.router.settings = settings
+    monkeypatch.setattr(
+        client.app.state.ai_manager.router,
+        "models",
+        AsyncMock(return_value=["gemini-test"]),
+    )
+
+    selected_provider = client.put("/api/ai/provider", json={"provider": "gemini"})
+    assert selected_provider.status_code == 200
+    selected_model = client.put(
+        "/api/ai/model",
+        json={"provider": "gemini", "model": "gemini-test"},
+    )
+    assert selected_model.status_code == 200
+
+    restart_settings = settings.model_copy(
+        update={"default_ai_provider": "ollama", "gemini_model": "baseline-model"}
+    )
+    restarted_app = create_app(restart_settings)
+    with TestClient(restarted_app, headers={"X-Jarvis-Request": "1"}) as restarted_client:
+        assert restarted_app.state.settings.effective_ai_provider == "gemini"
+        assert restarted_app.state.settings.gemini_model == "gemini-test"
+        assert restarted_client.post(
+            "/api/auth/login",
+            json={"password": "test-password-for-jarvis"},
+        ).status_code == 200
+
+
+def test_local_only_overrides_a_persisted_cloud_provider(client) -> None:
+    from app.main import create_app
+
+    settings = client.app.state.settings
+    settings.local_only = False
+    settings.default_ai_provider = "gemini"
+    client.app.state.ai_manager.router.settings = settings
+    assert client.put("/api/ai/provider", json={"provider": "gemini"}).status_code == 200
+
+    local_settings = settings.model_copy(
+        update={"local_only": True, "ai_provider": "ollama", "default_ai_provider": None}
+    )
+    restarted_app = create_app(local_settings)
+    with TestClient(restarted_app) as _restarted_client:
+        assert restarted_app.state.settings.effective_ai_provider == "ollama"
 
 
 def test_voice_status_reports_disabled_hardware_features_without_failing_startup(client) -> None:

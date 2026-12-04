@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -362,7 +363,7 @@ def test_mulaw_conversion_preserves_frame_size() -> None:
     assert len(decoded) == len(pcm)
 
 
-def test_offline_ollama_conversation_uses_local_http_endpoint() -> None:
+def test_offline_ollama_conversation_uses_shared_local_provider(monkeypatch) -> None:
     import httpx
 
     requests = []
@@ -371,16 +372,23 @@ def test_offline_ollama_conversation_uses_local_http_endpoint() -> None:
         requests.append(request)
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [{"name": "local:latest"}]})
-        return httpx.Response(200, json={"message": {"content": "Ready. What's the plan?"}})
+        return httpx.Response(
+            200,
+            json={"message": {"content": "Ready. What's the plan?"}, "done": True},
+        )
 
     settings = Settings(_env_file=None, ollama_base_url="http://jarvis.local", ollama_model="local")
-    client = httpx.AsyncClient(transport=httpx.MockTransport(responder))
-    engine = ConversationEngine(settings, client)
+    async_client = httpx.AsyncClient
+
+    def create_client(*args, **kwargs):
+        return async_client(*args, transport=httpx.MockTransport(responder), **kwargs)
+
+    monkeypatch.setattr("app.ai.ollama_client.httpx.AsyncClient", create_client)
+    engine = ConversationEngine(settings)
 
     async def conversation() -> tuple[bool, str]:
         available = await engine.is_available()
         reply_text = await engine.reply("morning", [("user", "I slept well.")])
-        await engine.close()
         return available, reply_text
 
     available, reply = asyncio.run(conversation())
@@ -393,80 +401,53 @@ def test_offline_ollama_conversation_uses_local_http_endpoint() -> None:
 
 
 @pytest.mark.parametrize(
-    ("provider_name", "response_body"),
+    "provider_name",
     [
-        (
-            "gemini",
-            {
-                "models": [
-                    {
-                        "name": "models/gemini-test",
-                        "supportedGenerationMethods": ["generateContent"],
-                    }
-                ]
-            },
-        ),
-        ("groq", {"data": [{"id": "groq-test"}]}),
+        "gemini",
+        "groq",
     ],
 )
 def test_online_ai_availability_checks_configured_model_without_generation(
     provider_name,
-    response_body,
+    monkeypatch,
 ) -> None:
-    import httpx
-
-    requests = []
-
-    async def responder(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json=response_body)
-
     settings = Settings(
         _env_file=None,
         ai_provider=provider_name,
+        local_only=False,
         gemini_api_key=SecretStr("gemini-test-key"),
         gemini_model="gemini-test",
         groq_api_key=SecretStr("groq-test-key"),
         groq_model="groq-test",
     )
-    client = httpx.AsyncClient(transport=httpx.MockTransport(responder))
-    engine = ConversationEngine(settings, client)
+    engine = ConversationEngine(settings)
+    monkeypatch.setattr(
+        engine.ai_manager.router,
+        "models",
+        AsyncMock(return_value=[settings.gemini_model if provider_name == "gemini" else settings.groq_model]),
+    )
 
-    async def check_availability() -> bool:
-        available = await engine.is_available()
-        await engine.close()
-        return available
-
-    available = asyncio.run(check_availability())
+    available = asyncio.run(engine.is_available())
 
     assert available
-    assert len(requests) == 1
-    assert requests[0].method == "GET"
-    if provider_name == "groq":
-        assert requests[0].headers["Authorization"] == "Bearer groq-test-key"
 
 
-def test_groq_conversation_sends_authenticated_request() -> None:
-    import httpx
-
-    requests = []
-
-    async def responder(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": "At your service."}}]},
-        )
-
+def test_groq_call_uses_shared_provider_manager() -> None:
     settings = Settings(
         _env_file=None,
         ai_provider="groq",
+        local_only=False,
         groq_api_key=SecretStr("groq-test-key"),
         groq_model="groq-test",
     )
-    client = httpx.AsyncClient(transport=httpx.MockTransport(responder))
-    engine = ConversationEngine(settings, client)
+    engine = ConversationEngine(settings)
+    engine.ai_manager.generate_with_instruction = AsyncMock(
+        return_value=("At your service.", "groq-test")
+    )
+
     reply = asyncio.run(engine.reply("morning", [("user", "What's ahead today?")]))
 
     assert reply == "At your service."
-    assert requests[0].headers["Authorization"] == "Bearer groq-test-key"
+    args = engine.ai_manager.generate_with_instruction.await_args.args
+    assert args[0] == [{"role": "user", "content": "What's ahead today?"}]
+    assert "Help the owner start the day" in args[1]

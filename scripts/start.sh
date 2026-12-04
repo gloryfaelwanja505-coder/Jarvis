@@ -10,6 +10,11 @@ if [[ ! -d "$ROOT_DIR/frontend/node_modules" ]]; then
   echo "Frontend is not installed. Run ./scripts/install.sh first." >&2
   exit 1
 fi
+if ! (cd "$ROOT_DIR/backend" && "$ROOT_DIR/.venv/bin/python" -c \
+  'from app.config import get_settings; raise SystemExit(0 if get_settings().auth_configured else 1)'); then
+  echo "Set JARVIS_AUTH_PASSWORD to at least 12 characters in backend/.env before starting." >&2
+  exit 1
+fi
 
 cd "$ROOT_DIR/backend"
 "$ROOT_DIR/.venv/bin/uvicorn" app.main:app --host 127.0.0.1 --port 8000 &

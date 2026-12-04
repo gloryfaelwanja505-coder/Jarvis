@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from app.ai.ollama_client import OllamaUnavailable
 from app.actions.drafts import save_draft
 from app.api.dependencies import get_db
+from app.config import AI_PROVIDER_MODEL_FIELDS
+from app.ai.router import ProviderError
 from app.models import (
     AssistantAction,
     AssistantActionAudit,
@@ -19,6 +21,7 @@ from app.models.conversation import utc_now
 from app.schemas.assistant import (
     ActionDraftCreate,
     ActionDraftResponse,
+    AIProviderSelection,
     MemoryCreate,
     MemoryResponse,
     ModelSelection,
@@ -29,30 +32,50 @@ router = APIRouter()
 Db = Annotated[Session, Depends(get_db)]
 
 
-@router.get("/ai/status")
-async def ai_status(request: Request) -> dict[str, object]:
+def persist_provider_settings(db: Session, request: Request) -> None:
     settings = request.app.state.settings
     manager = request.app.state.ai_manager
-    if (
-        hasattr(manager, "router")
-        and settings.default_ai_provider is not None
-        and settings.ai_provider not in {"openai", "groq"}
-    ):
-        return {
-            **await manager.router.status(),
-            "provider": manager.router.last_provider or settings.effective_ai_provider,
-            "model": manager.router.model(manager.router.last_provider or "ollama"),
-            "personality": manager.personality,
-        }
-    try:
-        models = await manager.providers.local_models()
-    except OllamaUnavailable:
-        models = []
+    models = {
+        provider: getattr(settings, field)
+        for provider, field in AI_PROVIDER_MODEL_FIELDS.items()
+    }
+    selected_provider = settings.effective_ai_provider
+    active_provider = (
+        selected_provider
+        if selected_provider in AI_PROVIDER_MODEL_FIELDS
+        else manager.router.last_provider or "ollama"
+    )
+    profile = db.get(AssistantProfile, 1)
+    if profile is None:
+        profile = AssistantProfile(
+            id=1,
+            selected_provider=selected_provider,
+            selected_model=models[active_provider],
+            provider_models=models,
+            personality=manager.personality,
+        )
+        db.add(profile)
+    else:
+        profile.selected_provider = selected_provider
+        profile.selected_model = models[active_provider]
+        profile.provider_models = models
+        profile.updated_at = utc_now()
+    db.commit()
+
+
+@router.get("/ai/status")
+async def ai_status(request: Request) -> dict[str, object]:
+    manager = request.app.state.ai_manager
+    status = await manager.router.status()
+    selected = status["selected"]
+    if not isinstance(selected, dict):
+        raise HTTPException(status_code=503, detail="No AI provider status is available.")
     return {
-        "provider": settings.ai_provider,
-        "available": settings.ai_provider == "ollama" and settings.ollama_model in models,
-        "model": settings.ollama_model,
-        "models": models,
+        **status,
+        "provider": selected["provider"],
+        "available": selected["available"],
+        "model": selected["model"],
+        "models": selected["models"],
         "personality": manager.personality,
     }
 
@@ -68,19 +91,27 @@ async def ai_providers(request: Request) -> dict[str, object]:
 @router.post("/ai/providers/{provider}/test")
 async def test_ai_provider(provider: str, request: Request) -> dict[str, object]:
     manager = request.app.state.ai_manager
-    if provider not in {"openai", "deepseek", "gemini", "ollama"} or not hasattr(manager, "router"):
+    if provider not in AI_PROVIDER_MODEL_FIELDS:
         raise HTTPException(status_code=404, detail="Unknown AI provider.")
-    if provider == "gemini":
-        return await manager.router.gemini.test_connection()
+    if request.app.state.settings.local_only and provider != "ollama":
+        raise HTTPException(status_code=409, detail="Cloud providers are disabled while LOCAL_ONLY=true.")
     return await manager.router.health(provider)
 
 
 @router.put("/ai/provider")
-def select_ai_provider(payload: dict[str, str], request: Request) -> dict[str, str]:
-    provider = payload.get("provider", "").lower().strip()
-    if provider not in {"auto", "openai", "deepseek", "gemini", "ollama"}:
-        raise HTTPException(status_code=422, detail="Choose auto, openai, deepseek, gemini, or ollama.")
+def select_ai_provider(
+    payload: AIProviderSelection,
+    request: Request,
+    db: Db,
+) -> dict[str, str]:
+    provider = payload.provider
+    if request.app.state.settings.local_only and provider != "ollama":
+        raise HTTPException(
+            status_code=409,
+            detail="Disable LOCAL_ONLY in backend configuration before selecting a cloud provider.",
+        )
     request.app.state.settings.default_ai_provider = provider
+    persist_provider_settings(db, request)
     return {"provider": provider}
 
 
@@ -92,32 +123,34 @@ async def select_ai_model(
 ) -> dict[str, str]:
     manager = request.app.state.ai_manager
     provider = payload.provider or request.app.state.settings.effective_ai_provider
-    if provider == "gemini":
-        models = await manager.router.gemini.list_models()
-        if payload.model not in models:
-            raise HTTPException(status_code=409, detail=f"Gemini model is not available: {payload.model}.")
-        request.app.state.settings.gemini_model = payload.model
-        return {"model": payload.model, "provider": "gemini"}
-    if provider == "deepseek":
-        request.app.state.settings.deepseek_model = payload.model
-        return {"model": payload.model, "provider": "deepseek"}
-    if provider != "ollama":
-        raise HTTPException(status_code=409, detail="Model switching is available for Gemini and Ollama.")
-    try:
-        model = await manager.providers.select_local_model(payload.model)
-    except OllamaUnavailable as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    profile = db.get(AssistantProfile, 1)
-    if profile is None:
-        profile = AssistantProfile(id=1, selected_model=model, personality=manager.personality)
-        db.add(profile)
+    if provider == "auto":
+        provider = manager.router.last_provider or "ollama"
+    if request.app.state.settings.local_only and provider != "ollama":
+        raise HTTPException(status_code=409, detail="Cloud providers are disabled while LOCAL_ONLY=true.")
+    if provider not in AI_PROVIDER_MODEL_FIELDS:
+        raise HTTPException(status_code=422, detail="Choose a supported provider before selecting a model.")
+    if provider == "ollama":
+        try:
+            model = await manager.providers.select_local_model(payload.model)
+        except OllamaUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     else:
-        profile.selected_model = model
-        profile.updated_at = utc_now()
-    db.commit()
-    return {"model": model}
+        try:
+            models = await manager.router.models(provider)
+        except ProviderError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if payload.model not in models:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{provider.title()} model is not available: {payload.model}.",
+            )
+        field = AI_PROVIDER_MODEL_FIELDS[provider]
+        setattr(request.app.state.settings, field, payload.model)
+        model = payload.model
+    persist_provider_settings(db, request)
+    return {"model": model, "provider": provider}
 
 
 @router.put("/ai/personality")

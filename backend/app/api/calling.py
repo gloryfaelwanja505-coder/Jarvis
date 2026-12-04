@@ -23,6 +23,7 @@ from app.calling.schemas import (
     ScheduleResponse,
     ScheduleUpdate,
 )
+from app.api.auth import has_authenticated_session, trusted_websocket_origin
 from app.calling.security import require_calling_access, websocket_token_matches
 from app.calling.call_sessions import decode_signal
 from app.config import Settings
@@ -203,6 +204,12 @@ def get_session(call_id: str, _: Access, db: Session = Depends(get_db)) -> CallS
 async def calling_websocket(websocket: WebSocket) -> None:
     settings: Settings = websocket.app.state.settings
     peer = websocket.client.host if websocket.client else "unknown"
+    if not trusted_websocket_origin(websocket):
+        await websocket.close(code=4403, reason="Untrusted browser origin.")
+        return
+    if not has_authenticated_session(websocket):
+        await websocket.close(code=4401, reason="Sign in to JARVIS before connecting.")
+        return
     if settings.require_https and websocket.url.scheme != "wss":
         await websocket.close(code=1013, reason="Calling requires a secure WSS connection.")
         return

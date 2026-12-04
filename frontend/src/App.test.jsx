@@ -16,15 +16,34 @@ const voiceReady = {
   wake_word_listening: false,
 };
 
-function installFetch({ health = healthyStatus, voice = voiceReady, history = [], conversations = {}, models = ["llama3.2:1b", "qwen2.5:1.5b"] } = {}) {
+const providerStatus = {
+  default_provider: "ollama",
+  local_only: true,
+  fallback_enabled: false,
+  providers: [
+    { provider: "openai", state: "disabled", configured: false, available: false, model: "gpt-4.1-mini", models: [] },
+    { provider: "gemini", state: "disabled", configured: false, available: false, model: "gemini-3.8-flash", models: [] },
+    { provider: "groq", state: "disabled", configured: false, available: false, model: "llama-3.3-70b-versatile", models: [] },
+    { provider: "deepseek", state: "disabled", configured: false, available: false, model: "deepseek-chat", models: [] },
+    { provider: "ollama", state: "connected", configured: true, available: true, model: "llama3.2:1b", models: ["llama3.2:1b", "qwen2.5:1.5b"] },
+  ],
+  usage: {},
+};
+
+function installFetch({ health = healthyStatus, voice = voiceReady, history = [], conversations = {}, models = ["llama3.2:1b", "qwen2.5:1.5b"], providers = providerStatus } = {}) {
   const fetchMock = vi.fn(async (url, options) => {
+    if (url === "/api/auth/session") return { ok: true, json: async () => ({ configured: true, authenticated: true }) };
+    if (url === "/api/auth/login") return { ok: true, json: async () => ({ authenticated: true }) };
+    if (url === "/api/auth/logout") return { ok: true, json: async () => ({ authenticated: false }) };
     if (url === "/api/health") return { ok: true, json: async () => health };
     if (url === "/api/system/metrics") return { ok: true, json: async () => ({ cpu_percent: 24, memory_percent: 62, memory_used: 620, memory_total: 1000 }) };
-    if (url === "/api/ai/status") return { ok: true, json: async () => ({ available: health.ai_available, models }) };
+    if (url === "/api/ai/status") return { ok: true, json: async () => ({ available: health.ai_available, provider: health.ai_provider, model: health.model, models }) };
+    if (url === "/api/ai/providers") return { ok: true, json: async () => providers };
     if (url === "/api/voice/status") return { ok: true, json: async () => voice };
     if (url === "/api/conversations") return { ok: true, json: async () => history };
     if (url === "/api/memory" || url === "/api/actions") return { ok: true, json: async () => [] };
     if (url === "/api/ai/model") return { ok: true, json: async () => ({ model: JSON.parse(options.body).model }) };
+    if (url === "/api/ai/provider") return { ok: true, json: async () => ({ provider: JSON.parse(options.body).provider }) };
     if (url === "/api/chat/stream") {
       const payload = new TextEncoder().encode(
         'event: meta\ndata: {"conversation_id":"conversation-1","task_id":"task-1"}\n\n' +
@@ -65,16 +84,15 @@ describe("JARVIS voice-first home", () => {
     expect(screen.getByText("BACKGROUND LISTENING UNAVAILABLE")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Talk to Jarvis" })).not.toBeInTheDocument();
     expect(screen.queryByText(/planning your day can be a great way/i)).not.toBeInTheDocument();
-    expect(screen.getByText("Admin unverified")).toBeInTheDocument();
-    expect(screen.queryByText("Admin verified")).not.toBeInTheDocument();
+    expect(screen.getByText("Signed in")).toBeInTheDocument();
     expect(screen.queryByText("How can I help?")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Message JARVIS" })).toBeInTheDocument();
     expect(screen.queryByText("System Online")).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /open an app|find a file|set a reminder|system controls/i })).toHaveLength(4);
     expect(screen.getAllByRole("img", { name: /jarvis core idle/i })).toHaveLength(1);
     expect(screen.getByText("CPU")).toBeInTheDocument();
-    expect(screen.getByText("24%")).toBeInTheDocument();
-    expect(screen.getByText("62%")).toBeInTheDocument();
+    expect(await screen.findByText("24%")).toBeInTheDocument();
+    expect(await screen.findByText("62%")).toBeInTheDocument();
   });
 
   it("opens the command palette with Ctrl+K and filters its real quick actions", async () => {
@@ -101,6 +119,25 @@ describe("JARVIS voice-first home", () => {
 
     expect(fetchMock).toHaveBeenCalledWith("/api/ai/model", expect.objectContaining({ method: "PUT" }));
     expect(await screen.findByRole("button", { name: /qwen2.5:1.5b.*Local/i })).toBeInTheDocument();
+  });
+
+  it("shows provider states from verified backend results, not hard-coded availability", async () => {
+    installFetch({
+      providers: {
+        ...providerStatus,
+        providers: [
+          { provider: "openai", state: "unavailable", configured: true, available: false, model: "gpt-4.1-mini", models: [] },
+          { provider: "gemini", state: "not_configured", configured: false, available: false, model: "gemini-3.8-flash", models: [] },
+          providerStatus.providers.at(-1),
+        ],
+      },
+    });
+    render(<App />);
+
+    expect(await screen.findByText("Verified connection")).toBeInTheDocument();
+    expect(screen.getByText("Configured · unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Not configured")).toBeInTheDocument();
+    expect(screen.queryByText("Claude")).not.toBeInTheDocument();
   });
 
   it("opens actual saved conversation history from the Recent card", async () => {
@@ -193,26 +230,29 @@ describe("JARVIS voice-first home", () => {
     expect(screen.queryByRole("region", { name: "Recent chat messages" })).not.toBeInTheDocument();
   });
 
-  it("shows a simulated PIN success while keeping admin unverified when no PIN is configured", async () => {
-    installFetch();
+  it("signs out and requires a password before restoring the private workspace", async () => {
+    const fetchMock = installFetch();
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Trust status: Admin unverified" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    const signInButton = await screen.findByRole("button", { name: "Sign in" });
+    expect(screen.getByRole("heading", { name: "Sign in to JARVIS" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Chat" })).not.toBeInTheDocument();
+    const passwordInput = screen.getByLabelText("Password");
+    fireEvent.change(passwordInput, {
+      target: { value: "correct-horse-battery" },
+    });
+    expect(passwordInput).toHaveAttribute("type", "password");
+    fireEvent.click(screen.getByRole("button", { name: "Show password" }));
+    expect(passwordInput).toHaveAttribute("type", "text");
+    fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+    expect(passwordInput).toHaveAttribute("type", "password");
+    fireEvent.click(signInButton);
 
-    const verifier = screen.getByRole("dialog", { name: "Verification panel" });
-    const pinInput = within(verifier).getByLabelText("PIN");
-    for (const digit of [1, 2, 3, 4]) {
-      fireEvent.click(within(verifier).getByRole("button", { name: `Enter PIN digit ${digit}` }));
-    }
-    expect(pinInput).toHaveValue("1234");
-
-    expect(within(verifier).getByRole("button", { name: "Verifying Code..." })).toBeInTheDocument();
-    expect(await within(verifier).findByText("Verified Successfully", {}, { timeout: 2000 })).toBeInTheDocument();
-    expect(within(verifier).getByRole("button", { name: "Verified & Secured" })).toBeInTheDocument();
-    expect(within(verifier).getByText(
-      "Demo only — no PIN was checked. Admin actions remain unverified.",
-    )).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Trust status: Admin unverified" })).toBeInTheDocument();
-    expect(pinInput).toHaveValue("");
+    expect(await screen.findByRole("heading", { name: /newton/i })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/login",
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 });

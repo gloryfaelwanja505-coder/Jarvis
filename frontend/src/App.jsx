@@ -51,11 +51,14 @@ import {
   fetchConversation,
   fetchConversations,
   fetchHealth,
+  fetchAuthSession,
   fetchMemories,
   fetchSystemMetrics,
   fetchVoiceStatus,
   saveMemory,
   savePersonality,
+  signIn,
+  signOut,
   streamChat,
   synthesizeSpeech,
 } from "./services/api.js";
@@ -90,7 +93,69 @@ function createTaskId() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+function SignInScreen({ configured, unavailable, onSignIn }) {
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      await onSignIn(password);
+      setPassword("");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <main className="auth-screen">
+      <form className="auth-card" onSubmit={submit}>
+        <span className="auth-eyebrow">LOCAL ASSISTANT</span>
+        <h1>Sign in to JARVIS</h1>
+        <p>Your private conversations and settings require your local password.</p>
+        {!configured && (
+          <p className="auth-warning" role="status">
+            Set <code>JARVIS_AUTH_PASSWORD</code> to a unique password of at least 12 characters in <code>backend/.env</code>, then restart JARVIS.
+          </p>
+        )}
+        {unavailable && <p className="auth-warning" role="alert">The local service could not verify your session. Check that the backend is running and try again.</p>}
+        {error && <p className="auth-error" role="alert">{error}</p>}
+        <label htmlFor="jarvis-password">Password</label>
+        <div className="auth-password-field">
+          <input
+            id="jarvis-password"
+            type={showPassword ? "text" : "password"}
+            autoComplete="current-password"
+            minLength={12}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+          />
+          <button
+            type="button"
+            aria-label={showPassword ? "Hide password" : "Show password"}
+            aria-pressed={showPassword}
+            onClick={() => setShowPassword((visible) => !visible)}
+          >
+            {showPassword ? "Hide" : "Show"}
+          </button>
+        </div>
+        <button type="submit" disabled={!configured || unavailable || busy || password.length < 12}>
+          {busy ? "Signing in…" : "Sign in"}
+        </button>
+      </form>
+    </main>
+  );
+}
+
 export default function App() {
+  const [authState, setAuthState] = useState("checking");
   const [health, setHealth] = useState(null);
   const [aiStatus, setAIStatus] = useState(null);
   const [providerCatalog, setProviderCatalog] = useState(null);
@@ -136,6 +201,24 @@ export default function App() {
   const speechUrl = useRef(null);
 
   useEffect(() => {
+    let active = true;
+    fetchAuthSession()
+      .then(({ configured, authenticated }) => {
+        if (active) setAuthState(authenticated ? "authenticated" : configured ? "signed-out" : "unconfigured");
+      })
+      .catch(() => {
+        if (active) setAuthState("unavailable");
+      });
+    const expireSession = () => setAuthState("signed-out");
+    window.addEventListener("jarvis:session-expired", expireSession);
+    return () => {
+      active = false;
+      window.removeEventListener("jarvis:session-expired", expireSession);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authState !== "authenticated") return undefined;
     const controller = new AbortController();
     fetchHealth(controller.signal)
       .then(setHealth)
@@ -151,6 +234,7 @@ export default function App() {
         if (!controller.signal.aborted) setError("I couldn't load your recent conversations.");
       });
     fetchAIStatus(controller.signal).then(setAIStatus).catch(() => {});
+    fetchAIProviders(controller.signal).then(setProviderCatalog).catch(() => {});
     fetchVoiceStatus(controller.signal).then(setVoiceStatus).catch(() => {});
     fetchMemories(controller.signal).then(setMemories).catch(() => {});
     fetchActionDrafts(controller.signal).then(setActionDrafts).catch(() => {});
@@ -160,16 +244,18 @@ export default function App() {
       speechAudio.current?.pause();
       if (speechUrl.current) URL.revokeObjectURL(speechUrl.current);
     };
-  }, []);
+  }, [authState]);
 
   useEffect(() => {
+    if (authState !== "authenticated") return undefined;
     if (activePage !== "Settings") return undefined;
     const controller = new AbortController();
     fetchAIProviders(controller.signal).then(setProviderCatalog).catch(() => {});
     return () => controller.abort();
-  }, [activePage]);
+  }, [activePage, authState]);
 
   useEffect(() => {
+    if (authState !== "authenticated") return undefined;
     let active = true;
     let controller = new AbortController();
     const refresh = () => {
@@ -191,7 +277,7 @@ export default function App() {
       window.clearInterval(timer);
       controller.abort();
     };
-  }, []);
+  }, [authState]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
@@ -205,6 +291,7 @@ export default function App() {
   }, [draft]);
 
   useEffect(() => {
+    if (authState !== "authenticated") return undefined;
     if (!conversationId || selectedConversation || loadedConversation.current === conversationId) {
       return undefined;
     }
@@ -238,7 +325,35 @@ export default function App() {
         }
       });
     return () => controller.abort();
-  }, [conversationId, selectedConversation]);
+  }, [authState, conversationId, selectedConversation]);
+
+  const handleSignIn = async (password) => {
+    await signIn(password);
+    setAuthState("authenticated");
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut();
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+      setBusy(false);
+      setMessages([]);
+      setHistory([]);
+      setMemories([]);
+      setActionDrafts([]);
+      setConversationId(null);
+      loadedConversation.current = null;
+      try {
+        window.localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // The session has already been revoked by the backend.
+      }
+      setAuthState("signed-out");
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  };
 
   const newConversation = () => {
     activeRequest.current?.abort();
@@ -394,18 +509,48 @@ export default function App() {
 
   const refreshAIStatus = async () => {
     try {
-      setAIStatus(await fetchAIStatus());
+      const [ai, catalog, currentHealth] = await Promise.all([
+        fetchAIStatus(),
+        fetchAIProviders(),
+        fetchHealth(),
+      ]);
+      setAIStatus(ai);
+      setProviderCatalog(catalog);
+      setHealth(currentHealth);
     } catch (requestError) {
       setError(requestError.message);
     }
   };
 
-  const selectModel = async (model) => {
+  const selectModel = async (model, provider = "ollama") => {
     try {
-      await chooseAIModel(model);
-      setHealth((current) => ({ ...current, model }));
-      setAIStatus((current) => ({ ...current, model }));
+      await chooseAIModel(model, provider);
+      setProviderCatalog((current) => current && ({
+        ...current,
+        providers: (current.providers || []).map((item) =>
+          item.provider === provider ? { ...item, model } : item,
+        ),
+      }));
+      setHealth((current) => current?.ai_provider === provider ? { ...current, model } : current);
+      setAIStatus((current) => current?.provider === provider ? { ...current, model } : current);
       setMenuOpen(false);
+      setError("");
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  };
+
+  const selectProvider = async (provider) => {
+    try {
+      await chooseAIProvider(provider);
+      const [catalog, ai, currentHealth] = await Promise.all([
+        fetchAIProviders(),
+        fetchAIStatus(),
+        fetchHealth(),
+      ]);
+      setProviderCatalog(catalog);
+      setAIStatus(ai);
+      setHealth(currentHealth);
       setError("");
     } catch (requestError) {
       setError(requestError.message);
@@ -522,17 +667,16 @@ export default function App() {
   };
 
   const configured = health?.ai_configured === true;
-  const available = health?.ai_available === true
-    || (health?.ai_provider === "openai" && configured && health?.status === "ok");
+  const available = health?.ai_available === true;
   const canChat = configured && available;
   const localProvider = health?.ai_provider === "ollama";
   const providerStatus = !health || health.status === "offline"
     ? "Unknown"
     : !configured
       ? "Setup required"
-      : localProvider
-        ? available ? "Available" : "Offline"
-        : "Configured";
+      : available
+        ? "Connected"
+        : "Configured · unavailable";
   const assistantState = voiceStatus?.microphone_active
     ? "Listening"
     : busy
@@ -550,12 +694,26 @@ export default function App() {
     { group: "MAIN", items: [["Home", Home], ["Chat", MessageSquareText], ["WhatsApp", MessagesSquare], ["Quick Actions", Command], ["AI Tools", Sparkles], ["Applications", Workflow], ["Tools & Utilities", Search], ["Settings", Settings2], ["Help & Support", CircleHelp], ["Exit", Activity]] },
   ];
 
-  const providerRows = [
-    { name: "OpenAI", online: health?.ai_provider === "openai" && health?.status === "ok", label: health?.ai_provider === "openai" ? "Connected" : "Offline" },
-    { name: "Gemini", online: false, label: "Not configured" },
-    { name: "Claude", online: false, label: "Not configured" },
-    { name: "DeepSeek", online: false, label: "Not configured" },
-  ];
+  const providerRows = (providerCatalog?.providers || []).map((provider) => ({
+    name: {
+      openai: "OpenAI",
+      gemini: "Gemini",
+      ollama: "Ollama",
+      deepseek: "DeepSeek",
+      groq: "Groq",
+    }[provider.provider] || provider.provider,
+    online: provider.available === true,
+    label: provider.state === "disabled"
+      ? "Disabled by local-only mode"
+      : provider.available
+        ? "Verified connection"
+        : provider.configured
+          ? "Configured · unavailable"
+          : "Not configured",
+  }));
+  const activeProvider = providerCatalog?.providers?.find(
+    (provider) => provider.provider === providerCatalog?.default_provider,
+  ) || providerCatalog?.providers?.find((provider) => provider.provider === aiStatus?.provider);
 
   const isConversationPage = activePage === "Home" || activePage === "Conversations" || activePage === "Conversation History";
   const isChatPage = activePage === "Conversations" || activePage === "Conversation History";
@@ -586,6 +744,19 @@ export default function App() {
       setMobileNavOpen(false);
     }
   };
+
+  if (authState === "checking") {
+    return <main className="auth-screen"><p role="status">Connecting to JARVIS…</p></main>;
+  }
+  if (authState !== "authenticated") {
+    return (
+      <SignInScreen
+        configured={authState !== "unconfigured" && authState !== "unavailable"}
+        unavailable={authState === "unavailable"}
+        onSignIn={handleSignIn}
+      />
+    );
+  }
 
   if (callingOpen) {
     return <CallingDashboard onBack={() => setCallingOpen(false)} />;
@@ -629,6 +800,8 @@ export default function App() {
         }}
         onError={setError}
         onDismissError={() => setError("")}
+        onLogout={() => void handleSignOut()}
+        onStopMessage={() => activeRequest.current?.abort()}
       />
     );
   }
@@ -666,7 +839,6 @@ export default function App() {
                 ) : (
                   <button key={label} className={`nav-link ${activePage === label || (label === "Chat" && activePage !== "Home" && isConversationPage) ? "active" : ""}`} onClick={() => openPage(label)}>
                     <Icon size={16} /><span>{label}</span>
-                    {label === "WhatsApp" && <span className="nav-badge">4</span>}
                   </button>
                 )
               ))}
@@ -676,8 +848,7 @@ export default function App() {
 
         <div className="sidebar-bottom">
           <div className="system-status-card">
-            <div className="status-row"><span className="system-online" /><strong>System Online</strong></div>
-            <div className="status-meta">Ubuntu 24.04 LTS</div>
+            <div className="status-row"><span className={health?.status === "ok" ? "system-online" : "system-offline"} /><strong>{health === null ? "Connecting…" : health.status === "ok" ? "Assistant online" : "Backend unavailable"}</strong></div>
             <div className="status-meta">CPU {Number.isFinite(systemMetrics?.cpu_percent) ? `${Math.round(systemMetrics.cpu_percent)}%` : "Unavailable"} · RAM {Number.isFinite(systemMetrics?.memory_percent) ? `${Math.round(systemMetrics.memory_percent)}%` : "Unavailable"}</div>
             <div className="status-meta">JARVIS: {health?.status === "ok" ? "Connected" : "Disconnected"}</div>
           </div>
@@ -724,6 +895,7 @@ export default function App() {
               <i />
             </div>
             <div className="date-pill">{new Date().toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</div>
+            <button type="button" className="session-logout" onClick={() => void handleSignOut()}>Sign out</button>
             <button
               className="icon-button calling-nav-button"
               aria-label="Open calling dashboard"
@@ -888,15 +1060,14 @@ export default function App() {
 
             {menuOpen && (
               <div className="model-popover">
-                <div><Sparkles size={15} /><span><strong>{health?.model || "JARVIS AI"}</strong><small>{aiStatus?.available ? "Ollama is responding" : "Model availability follows Ollama status"}</small></span><Check size={15} /></div>
-                {localProvider && aiStatus?.models?.map((model) => (
-                  <button className="model-option" key={model} disabled={model === health?.model} onClick={() => void selectModel(model)}>
+                <div><Sparkles size={15} /><span><strong>{health?.model || "JARVIS AI"}</strong><small>{aiStatus?.available ? `${aiStatus.provider} connection verified` : "Selected model is unavailable"}</small></span><Check size={15} /></div>
+                {aiStatus?.models?.map((model) => (
+                  <button className="model-option" key={model} disabled={model === aiStatus.model} onClick={() => void selectModel(model, aiStatus.provider)}>
                     {model === health?.model ? <Check size={14} /> : <span className="model-option-spacer" />}
                     {model}
                   </button>
                 ))}
-                {localProvider && !aiStatus?.models?.length && <p>No local Ollama models were found.</p>}
-                {!localProvider && <p>Model selection is managed by your local backend settings.</p>}
+                {!aiStatus?.models?.length && <p>No available models were reported by the selected provider.</p>}
               </div>
             )}
 
@@ -1143,10 +1314,119 @@ export default function App() {
         </div> : <section className="workspace-page">
           <div className="workspace-heading"><div className="eyebrow"><span className="eyebrow-line" /> PERSONAL INTELLIGENCE</div><h1>{activePage}</h1><p>Live capabilities and configuration from your JARVIS backend.</p></div>
           {activePage === "Memory" && <div className="workspace-card"><div className="workspace-card-head"><div><h2>Remembered preferences</h2><p>These approved entries are stored locally and can inform future conversations.</p></div><button className="secondary-action" onClick={() => void fetchMemories().then(setMemories).catch((e) => setError(e.message))}>Refresh</button></div><form className="memory-page-form" onSubmit={submitMemory}><input aria-label="Preference name" placeholder="Preference name" value={memoryKey} maxLength={80} onChange={(event) => setMemoryKey(event.target.value)} required /><input aria-label="Preference value" placeholder="What should JARVIS remember?" value={memoryValue} maxLength={500} onChange={(event) => setMemoryValue(event.target.value)} required /><label><input type="checkbox" checked={memoryApproved} onChange={(event) => setMemoryApproved(event.target.checked)} /> I approve saving this preference</label><button disabled={!memoryApproved}>Add memory</button></form><div className="memory-list">{memories.map((memory) => <article key={memory.id}><div><strong>{memory.key}</strong><p>{memory.value}</p><small>Saved preference · local backend</small></div><button className="secondary-action danger-action" onClick={() => void removeMemory(memory.id)}>Remove</button></article>)}{!memories.length && <p className="empty-state">No approved preferences saved yet.</p>}</div></div>}
-          {activePage === "AI Models" && <div className="workspace-card"><div className="workspace-card-head"><div><h2>Model runtime</h2><p>Provider availability comes directly from the assistant service.</p></div><button className="secondary-action" onClick={() => void refreshAIStatus()}>Test connection</button></div><div className="status-grid"><div><small>PROVIDER</small><strong>{health?.ai_provider || "Checking…"}</strong><span>{localProvider ? "Local runtime" : health?.ai_provider === "openai" ? "Cloud provider" : "Not reported"}</span></div><div><small>ACTIVE MODEL</small><strong>{health?.model || "Unavailable"}</strong><span>{canChat ? "Available" : "Not available"}</span></div><div><small>CONNECTION</small><strong>{aiStatus?.available ? "Connected" : "Unavailable"}</strong><span>{aiStatus?.error || (aiStatus?.available ? "Runtime responded" : "Check backend and provider configuration")}</span></div></div>{localProvider && <div className="model-list"><h3>Installed Ollama models</h3>{(aiStatus?.models || []).map((model) => <button key={model} className={`model-row ${model === health?.model ? "selected" : ""}`} onClick={() => void selectModel(model)}><span>{model}</span><span>{model === health?.model ? "ACTIVE" : "Select model"}</span></button>)}{!aiStatus?.models?.length && <p className="empty-state">No installed models reported by Ollama.</p>}</div>}</div>}
+          {activePage === "AI Models" && <div className="workspace-card"><div className="workspace-card-head"><div><h2>Model runtime</h2><p>Provider availability comes directly from verified provider checks.</p></div><button className="secondary-action" onClick={() => void refreshAIStatus()}>Test connection</button></div><div className="status-grid"><div><small>PROVIDER</small><strong>{health?.ai_provider || "Checking…"}</strong><span>{localProvider ? "Local runtime" : health?.ai_provider ? "Cloud provider" : "Not reported"}</span></div><div><small>ACTIVE MODEL</small><strong>{health?.model || "Unavailable"}</strong><span>{canChat ? "Available" : "Not available"}</span></div><div><small>CONNECTION</small><strong>{aiStatus?.available ? "Connected" : "Unavailable"}</strong><span>{aiStatus?.error || (aiStatus?.available ? "Model verified" : "Check backend and provider configuration")}</span></div></div>{localProvider && <div className="model-list"><h3>Installed Ollama models</h3>{(aiStatus?.models || []).map((model) => <button key={model} className={`model-row ${model === health?.model ? "selected" : ""}`} onClick={() => void selectModel(model, "ollama")}><span>{model}</span><span>{model === health?.model ? "ACTIVE" : "Select model"}</span></button>)}{!aiStatus?.models?.length && <p className="empty-state">No installed models reported by Ollama.</p>}</div>}</div>}
           {activePage === "Voice" && <div className="workspace-card voice-workspace"><div className={`orb-wrap voice-orb state-${assistantState.toLowerCase()}`} aria-label={`JARVIS ${assistantState}`}><div className="orb-ring ring-one"/><div className="orb-ring ring-two"/><div className="orb-ring ring-three"/><div className="orb-core"><div className="orb-glow"/><AudioLines size={34}/></div></div><h2>Hands-free voice</h2><p>Enable background listening in Settings. Audio stays on the configured local backend.</p><div className="status-grid"><div><small>SPEECH RECOGNITION</small><strong>{voiceStatus?.speech_recognition_available ? "Available" : "Unavailable"}</strong><span>{voiceStatus?.speech_recognition_method || "Configure Vosk model or optional Whisper dependencies"}</span></div><div><small>SPEECH OUTPUT</small><strong>{voiceStatus?.text_to_speech_available ? "Available" : "Unavailable"}</strong><span>{voiceStatus?.text_to_speech_method || "Configure Piper binary and voice model"}</span></div><div><small>WAKE WORD</small><strong>{voiceStatus?.wake_word_listening ? "Listening" : voiceStatus?.wake_word_available ? "Ready · off" : "Not configured"}</strong><span>{voiceStatus?.wake_word_phrase || "Hello JARVIS Scott here"}</span></div></div>{error && <p className="error-banner">{error}</p>}</div>}
           {(activePage === "Messages" || activePage === "Email") && <div className="workspace-card"><div className="workspace-card-head"><div><h2>{activePage === "Email" ? "Email drafts" : "Message drafts"}</h2><p>Drafts are saved locally for review. No delivery service is configured, and approval never sends.</p></div></div><form className="communication-form" onSubmit={(event) => void submitActionDraft(event, activePage === "Email" ? "email" : "message")}><label>Recipient<input value={draftRecipient} onChange={(event) => setDraftRecipient(event.target.value)} required maxLength={320}/></label>{activePage === "Email" && <label>Subject<input value={draftSubject} onChange={(event) => setDraftSubject(event.target.value)} required maxLength={300}/></label>}<label>Draft<textarea value={draftBody} onChange={(event) => setDraftBody(event.target.value)} required maxLength={10000} rows={5}/></label><button>Save draft</button></form><div className="memory-list">{actionDrafts.filter((item) => item.action_type === (activePage === "Email" ? "email" : "message")).map((item) => <article key={item.id}><div><strong>{item.subject || `${activePage} draft`}</strong><p>To {item.recipient} · {item.status === "draft" ? "Awaiting review" : "Approved, not sent"}</p><small>{item.body}</small></div>{item.status === "draft" && <button className="secondary-action" onClick={() => void approveDraft(item.id)}>Approve draft</button>}</article>)}</div></div>}
-          {(activePage === "Settings") && <div className="workspace-card"><div className="workspace-card-head"><div><h2>Assistant preferences</h2><p>Settings below persist through the existing backend.</p></div></div><form className="settings-page-form" onSubmit={submitPersonality}><label>Personality instructions<textarea id="personality-page" value={personalityDraft} onChange={(event) => setPersonalityDraft(event.target.value)} placeholder={aiStatus?.personality || "Warm, confident, and helpful"} maxLength={500} required/></label><button>Save personality</button></form><section className="provider-management"><div className="workspace-card-head"><div><h3>AI providers</h3><p>Credentials are configured only in backend/.env and are never shown here.</p></div><select aria-label="Default AI provider" value={providerCatalog?.default_provider || "auto"} onChange={(event) => void chooseAIProvider(event.target.value).then(() => fetchAIProviders().then(setProviderCatalog)).catch((e) => setError(e.message))}><option value="auto">Auto</option><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="ollama">Ollama</option></select></div>{(providerCatalog?.providers || []).map((provider) => <div className="provider-row" key={provider.provider}><div><strong>{provider.provider}</strong><span>{provider.model} · {provider.configured ? "Credentials configured" : "Not configured"} · {provider.available ? "Connected" : "Unavailable"}</span></div><button type="button" className="secondary-action" onClick={() => void testAIProvider(provider.provider).then((result) => setProviderCatalog((current) => ({ ...current, providers: (current.providers || []).map((item) => item.provider === provider.provider ? result : item) }))).catch((e) => setError(e.message))}>Test</button></div>)}{providerCatalog?.usage && <p className="workspace-note">Usage: {Object.entries(providerCatalog.usage).map(([name, usage]) => `${name} ${usage.prompt_tokens + usage.completion_tokens} tokens · $${usage.estimated_cost.toFixed(4)}`).join(" · ")}</p>}</section><div className="status-grid"><div><small>AI SERVICE</small><strong>{canChat ? "Available" : "Unavailable"}</strong><span>{health?.ai_provider || "Provider details unavailable"} · {health?.model || "No model reported"}</span></div><div><small>APPEARANCE</small><strong>Cinematic dark</strong><span>Forest green accent · reduced motion supported</span></div><div><small>PRIVACY</small><strong>{localProvider ? "Local runtime" : health?.ai_provider || "Unknown"}</strong><span>{localProvider ? "Prompts stay on device when Ollama is local" : "Provider-reported processing"}</span></div><div><small>VOICE</small><strong>{voiceStatus?.wake_word_phrase || "Hello JARVIS Scott here"}</strong><span>{voiceStatus?.wake_word_listening ? "Listening locally" : "Background listening is off"}</span></div></div></div>}
+          {activePage === "Settings" && (
+            <div className="workspace-card">
+              <div className="workspace-card-head">
+                <div>
+                  <h2>Assistant preferences</h2>
+                  <p>Provider and model choices persist in the local database.</p>
+                </div>
+              </div>
+              <form className="settings-page-form" onSubmit={submitPersonality}>
+                <label>
+                  Personality instructions
+                  <textarea
+                    id="personality-page"
+                    value={personalityDraft}
+                    onChange={(event) => setPersonalityDraft(event.target.value)}
+                    placeholder={aiStatus?.personality || "Warm, confident, and helpful"}
+                    maxLength={500}
+                    required
+                  />
+                </label>
+                <button>Save personality</button>
+              </form>
+              <section className="provider-management">
+                <div className="workspace-card-head">
+                  <div>
+                    <h3>AI providers</h3>
+                    <p>Credentials are configured only in backend/.env and are never shown here. A provider is connected only after its configured model is verified.</p>
+                  </div>
+                  <select
+                    aria-label="Default AI provider"
+                    value={providerCatalog?.default_provider || "ollama"}
+                    onChange={(event) => void selectProvider(event.target.value)}
+                  >
+                    <option value="auto" disabled={providerCatalog?.local_only}>Auto</option>
+                    <option value="openai" disabled={providerCatalog?.local_only}>OpenAI</option>
+                    <option value="gemini" disabled={providerCatalog?.local_only}>Gemini</option>
+                    <option value="ollama">Ollama</option>
+                  </select>
+                </div>
+                {(providerCatalog?.providers || []).map((provider) => (
+                  <div className="provider-row" key={provider.provider}>
+                    <div>
+                      <strong>{provider.provider}</strong>
+                      <span>
+                        {provider.model} · {provider.state === "disabled"
+                          ? "Disabled by local-only mode"
+                          : provider.available
+                            ? "Connection verified"
+                            : provider.configured
+                              ? "Configured · unavailable"
+                              : "Not configured"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary-action"
+                      disabled={providerCatalog?.local_only && provider.provider !== "ollama"}
+                      onClick={() => void testAIProvider(provider.provider)
+                        .then((result) => setProviderCatalog((current) => ({
+                          ...current,
+                          providers: (current.providers || []).map((item) =>
+                            item.provider === provider.provider ? result : item,
+                          ),
+                        })))
+                        .catch((requestError) => setError(requestError.message))}
+                    >
+                      Test
+                    </button>
+                  </div>
+                ))}
+                {activeProvider?.models?.length > 0 && (
+                  <label className="provider-model-select">
+                    Selected provider model
+                    <select
+                      aria-label="Selected provider model"
+                      value={activeProvider.model}
+                      onChange={(event) => void selectModel(event.target.value, activeProvider.provider)}
+                    >
+                      {!activeProvider.models.includes(activeProvider.model) && (
+                        <option value={activeProvider.model}>{activeProvider.model} · unavailable</option>
+                      )}
+                      {activeProvider.models.map((model) => (
+                        <option key={model} value={model}>{model}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {providerCatalog?.usage && (
+                  <p className="workspace-note">
+                    Process-local usage (resets on restart): {Object.entries(providerCatalog.usage)
+                      .filter(([, usage]) => usage.requests > 0)
+                      .map(([name, usage]) => {
+                        const tokens = usage.prompt_tokens + usage.completion_tokens;
+                        const cost = usage.estimated_cost === null
+                          ? "cost unknown"
+                          : `estimated cost $${usage.estimated_cost.toFixed(5)}`;
+                        return `${name}: ${usage.requests} requests, ${tokens} tokens, ${cost}`;
+                      })
+                      .join(" · ") || "No requests recorded yet."}
+                  </p>
+                )}
+              </section>
+              <div className="status-grid">
+                <div><small>AI SERVICE</small><strong>{canChat ? "Available" : "Unavailable"}</strong><span>{health?.ai_provider || "Provider details unavailable"} · {health?.model || "No model reported"}</span></div>
+                <div><small>APPEARANCE</small><strong>Cinematic dark</strong><span>Forest green accent · reduced motion supported</span></div>
+                <div><small>PRIVACY</small><strong>{localProvider ? "Local runtime" : health?.ai_provider || "Unknown"}</strong><span>{localProvider ? "Prompts stay on device when Ollama is local" : "Provider-reported processing"}</span></div>
+                <div><small>VOICE</small><strong>{voiceStatus?.wake_word_phrase || "Hello JARVIS Scott here"}</strong><span>{voiceStatus?.wake_word_listening ? "Listening locally" : "Background listening is off"}</span></div>
+              </div>
+            </div>
+          )}
           {(activePage === "Device & System Monitor" || activePage === "Activity Logs") && <div className="workspace-card"><div className="workspace-card-head"><div><h2>{activePage === "Device & System Monitor" ? "Service health" : "Recent service state"}</h2><p>Only health signals exposed by the backend are shown. Host metrics and detailed logs are not currently available through an API.</p></div><button className="secondary-action" onClick={() => void fetchHealth().then(setHealth).catch((e) => setError(e.message))}>Refresh health</button></div><div className="status-grid"><div><small>FASTAPI BACKEND</small><strong>{health?.status === "ok" ? "Healthy" : health?.status || "Unknown"}</strong><span>GET /api/health</span></div><div><small>AI PROVIDER</small><strong>{providerStatus}</strong><span>{health?.ai_provider || "Not reported"} · {health?.model || "No model reported"}</span></div><div><small>VOICE SERVICE</small><strong>{voiceStatus?.speech_recognition_available ? "Recognition ready" : "Optional dependencies missing"}</strong><span>{voiceStatus?.text_to_speech_available ? "Speech output ready" : "Piper voice not configured"}</span></div></div>{error && <p className="error-banner">{error}</p>}</div>}
           {(activePage === "Integrations" || ["WhatsApp", "Research", "Files & Documents", "Tasks & Automations", "Scheduled Activities", "Contacts"].includes(activePage)) && <div className="workspace-card unavailable-card"><div className="unavailable-icon"><Activity size={20}/></div><h2>{activePage} is not connected</h2><p>This installation does not expose a backend service for {activePage.toLowerCase()} yet. JARVIS will show this workspace as available when a real integration is configured.</p><span className="cap-status unavailable">NOT AVAILABLE IN THIS BACKEND</span></div>}
           {error && !["Voice", "Device & System Monitor", "Activity Logs"].includes(activePage) && <p className="error-banner">{error}</p>}

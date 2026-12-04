@@ -1,26 +1,26 @@
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from app.api.routes import chat as chat_routes
 from app.main import create_app
 from fastapi.testclient import TestClient
 
 
-def test_conversation_survives_app_restart(client, monkeypatch) -> None:
-    fake_client = AsyncMock()
-    fake_client.__aenter__.return_value = fake_client
-    fake_client.__aexit__.return_value = None
-    fake_client.responses.create.return_value = SimpleNamespace(output_text="Persisted reply.")
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+def test_conversation_survives_app_restart(client) -> None:
+    client.app.state.ai_manager.generate_with_instruction = AsyncMock(
+        return_value=("Persisted reply.", "gpt-4.1-mini")
+    )
 
     created = client.post("/api/chat", json={"message": "Persist this."}).json()
     conversation_id = created["conversation_id"]
     settings = client.app.state.settings
 
     restarted_app = create_app(settings.model_copy())
-    with TestClient(restarted_app) as restarted_client:
+    with TestClient(restarted_app, headers={"X-Jarvis-Request": "1"}) as restarted_client:
+        assert restarted_client.post(
+            "/api/auth/login",
+            json={"password": "test-password-for-jarvis"},
+        ).status_code == 200
         response = restarted_client.get(f"/api/conversations/{conversation_id}")
         assert response.status_code == 200
         assert [message["content"] for message in response.json()["messages"]] == [
@@ -29,14 +29,12 @@ def test_conversation_survives_app_restart(client, monkeypatch) -> None:
         ]
 
 
-def test_unfinished_chat_task_is_marked_interrupted_after_restart(client, monkeypatch) -> None:
+def test_unfinished_chat_task_is_marked_interrupted_after_restart(client) -> None:
     from app.models import AssistantTask, Message
 
-    fake_client = AsyncMock()
-    fake_client.__aenter__.return_value = fake_client
-    fake_client.__aexit__.return_value = None
-    fake_client.responses.create.return_value = SimpleNamespace(output_text="Saved reply.")
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+    client.app.state.ai_manager.generate_with_instruction = AsyncMock(
+        return_value=("Saved reply.", "gpt-4.1-mini")
+    )
     completed = client.post("/api/chat", json={"message": "Save a task."}).json()
     conversation_id = completed["conversation_id"]
     with client.app.state.session_factory.begin() as db:
@@ -49,7 +47,11 @@ def test_unfinished_chat_task_is_marked_interrupted_after_restart(client, monkey
         db.delete(assistant_message)
 
     restarted_app = create_app(client.app.state.settings.model_copy())
-    with TestClient(restarted_app) as restarted_client:
+    with TestClient(restarted_app, headers={"X-Jarvis-Request": "1"}) as restarted_client:
+        assert restarted_client.post(
+            "/api/auth/login",
+            json={"password": "test-password-for-jarvis"},
+        ).status_code == 200
         response = restarted_client.get(f"/api/conversations/{conversation_id}")
         assert response.status_code == 200
         recovered_task = response.json()["tasks"][0]

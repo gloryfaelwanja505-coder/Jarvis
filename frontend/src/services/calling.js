@@ -2,6 +2,9 @@ async function request(path, token, options = {}) {
   const response = await fetch(`/api/calling${path}`, {
     ...options,
     headers: {
+      ...(["GET", "HEAD", "OPTIONS"].includes((options.method || "GET").toUpperCase())
+        ? {}
+        : { "X-Jarvis-Request": "1" }),
       ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...(token ? { "X-Calling-Token": token } : {}),
       ...options.headers,

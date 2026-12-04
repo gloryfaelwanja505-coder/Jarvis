@@ -5,10 +5,8 @@ import logging
 from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-import httpx
-from openai import OpenAIError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload, sessionmaker
@@ -25,21 +23,13 @@ from app.schemas.chat import (
     ConversationSummary,
     MessageResponse,
 )
-from app.services.ai import (
-    AI_REQUEST_TIMEOUT_SECONDS,
-    AIProviderError,
-    SYSTEM_INSTRUCTIONS,
-    configured_model,
-    create_openai_client,
-    response_input,
-)
 from app.ai.personality import system_prompt
 from app.ai.router import ProviderError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 HISTORY_LIMIT = 20
-CHAT_TIMEOUT_SECONDS = AI_REQUEST_TIMEOUT_SECONDS
+CHAT_TIMEOUT_SECONDS = 90
 MAX_TASK_ATTEMPTS = 2
 ACTIVE_TASK_STATES = ("queued", "running")
 
@@ -240,6 +230,13 @@ def task_meta(task: AssistantTask, conversation_id: str, model: str) -> str:
     return f"event: meta\ndata: {json.dumps(data)}\n\n"
 
 
+def selected_model(request: Request, settings: Settings) -> str:
+    provider = settings.effective_ai_provider
+    if provider == "auto":
+        provider = request.app.state.ai_manager.router.last_provider or "ollama"
+    return request.app.state.ai_manager.router.model(provider)
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     payload: ChatRequest,
@@ -247,14 +244,11 @@ async def chat(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ChatResponse:
-    use_router = (
-        hasattr(request.app.state.ai_manager, "router")
-        and settings.default_ai_provider is not None
-        and settings.ai_provider not in {"openai", "groq"}
-    )
-    client = None if settings.ai_provider == "ollama" or use_router else create_openai_client(settings.openai_api_key)
+    manager = request.app.state.ai_manager
+    if not manager.router.is_configured(settings.effective_ai_provider):
+        raise HTTPException(status_code=503, detail="The selected AI provider is not configured.")
     task, conversation, messages, saved_response = begin_task(db, payload)
-    model = configured_model(settings)
+    model = selected_model(request, settings)
     if saved_response is not None:
         return ChatResponse(
             conversation_id=conversation.id,
@@ -264,56 +258,22 @@ async def chat(
     approved_preferences = request.app.state.ai_context.approved_preferences(db)
     try:
         async with asyncio.timeout(CHAT_TIMEOUT_SECONDS):
-            if use_router:
-                content, model = await request.app.state.ai_manager.router.generate(
-                    [{"role": role, "content": value} for role, value in messages],
-                    system_prompt(request.app.state.ai_manager.personality, approved_preferences),
-                    settings.effective_ai_provider,
-                )
-            elif settings.ai_provider == "ollama":
-                content = await request.app.state.ai_manager.generate(
-                    messages,
-                    approved_preferences,
-                )
-            else:
-                assert client is not None
-                async with client:
-                    response = await client.responses.create(
-                        model=model,
-                        instructions=system_prompt(
-                            request.app.state.ai_manager.personality,
-                            approved_preferences,
-                        ),
-                        input=response_input(messages),
-                    )
-                content = response.output_text.strip()
+            content, model = await manager.generate_with_instruction(
+                [{"role": role, "content": value} for role, value in messages],
+                system_prompt(manager.personality, approved_preferences),
+            )
     except TimeoutError as exc:
         fail_task(db, task.id, "The AI service took too long to respond.")
         raise HTTPException(status_code=504, detail="JARVIS took too long to respond. You can retry this message.") from exc
-    except AIProviderError as exc:
-        logger.exception("Local AI request failed for task %s", task.id)
-        detail = "Ollama couldn't finish that response. Check that it's running and the model is available."
-        fail_task(db, task.id, detail)
-        raise HTTPException(status_code=502, detail=detail) from exc
     except ProviderError as exc:
         logger.warning("AI router failed for task %s: %s", task.id, exc)
         detail = str(exc)
         fail_task(db, task.id, detail)
         raise HTTPException(status_code=502, detail=detail) from exc
-    except httpx.HTTPError as exc:
-        logger.exception("AI provider request failed for task %s", task.id)
-        fail_task(db, task.id, "The AI service could not complete the request.")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="The AI service could not complete the request.",
-        ) from exc
-    except OpenAIError as exc:
-        logger.exception("OpenAI Responses API request failed for task %s", task.id)
-        fail_task(db, task.id, "The AI service could not complete the request.")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="The AI service could not complete the request.",
-        ) from exc
+    except asyncio.CancelledError:
+        db.rollback()
+        fail_task(db, task.id, "The response was interrupted before it could be saved.", "interrupted")
+        raise
     except Exception as exc:
         logger.exception("Unexpected error while generating response for task %s", task.id)
         db.rollback()
@@ -353,65 +313,35 @@ async def chat_stream(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> StreamingResponse:
-    use_router = (
-        hasattr(request.app.state.ai_manager, "router")
-        and settings.default_ai_provider is not None
-        and settings.ai_provider not in {"openai", "groq"}
-    )
-    client = None if settings.ai_provider == "ollama" or use_router else create_openai_client(settings.openai_api_key)
+    manager = request.app.state.ai_manager
+    if not manager.router.is_configured(settings.effective_ai_provider):
+        raise HTTPException(status_code=503, detail="The selected AI provider is not configured.")
     task, conversation, messages, saved_response = begin_task(db, payload)
     conversation_id = conversation.id
-    model = configured_model(settings)
     approved_preferences = request.app.state.ai_context.approved_preferences(db)
 
     async def events() -> AsyncIterator[str]:
         chunks: list[str] = []
-        model = configured_model(settings)
+        response_model = selected_model(request, settings)
         try:
-            yield task_meta(task, conversation_id, model)
+            yield task_meta(task, conversation_id, response_model)
             if saved_response is not None:
                 yield f"event: delta\ndata: {json.dumps({'text': saved_response.content})}\n\n"
                 yield f"event: done\ndata: {json.dumps({'conversation_id': conversation_id, 'task_id': task.id})}\n\n"
                 return
 
             async with asyncio.timeout(CHAT_TIMEOUT_SECONDS):
-                if use_router:
-                    async for delta, stream_model in request.app.state.ai_manager.router.stream(
-                        [{"role": role, "content": value} for role, value in messages],
-                        system_prompt(request.app.state.ai_manager.personality, approved_preferences),
-                        settings.effective_ai_provider,
-                    ):
-                        model = stream_model
-                        chunks.append(delta)
-                        yield f"event: delta\ndata: {json.dumps({'text': delta})}\n\n"
-                elif settings.ai_provider == "ollama":
-                    async for delta in request.app.state.ai_manager.stream(
-                        messages,
-                        approved_preferences,
-                    ):
-                        chunks.append(delta)
-                        yield f"event: delta\ndata: {json.dumps({'text': delta})}\n\n"
-                else:
-                    assert client is not None
-                    async with client:
-                        stream = await client.responses.create(
-                            model=model,
-                            instructions=system_prompt(
-                                request.app.state.ai_manager.personality,
-                                approved_preferences,
-                            ),
-                            input=response_input(messages),
-                            stream=True,
-                        )
-                        async for event in stream:
-                            if event.type == "response.output_text.delta":
-                                chunks.append(event.delta)
-                                yield f"event: delta\ndata: {json.dumps({'text': event.delta})}\n\n"
+                async for delta, _stream_model in manager.stream_with_instruction(
+                    [{"role": role, "content": value} for role, value in messages],
+                    system_prompt(manager.personality, approved_preferences),
+                ):
+                    chunks.append(delta)
+                    yield f"event: delta\ndata: {json.dumps({'text': delta})}\n\n"
 
             content = "".join(chunks).strip()
             if not content:
                 detail = "The AI service returned an empty response."
-                logger.error("OpenAI Responses API stream returned no text for task %s", task.id)
+                logger.error("AI provider stream returned no text for task %s", task.id)
                 fail_task(db, task.id, detail)
                 yield f"event: error\ndata: {json.dumps({'message': detail})}\n\n"
                 return
@@ -423,26 +353,8 @@ async def chat_stream(
             db.rollback()
             fail_task(db, task.id, detail)
             yield f"event: error\ndata: {json.dumps({'message': detail})}\n\n"
-        except OpenAIError:
-            logger.exception("OpenAI Responses API stream failed for task %s", task.id)
-            detail = "The AI service could not complete the request."
-            db.rollback()
-            fail_task(db, task.id, detail)
-            yield f"event: error\ndata: {json.dumps({'message': detail})}\n\n"
         except ProviderError as exc:
             detail = str(exc)
-            fail_task(db, task.id, detail)
-            yield f"event: error\ndata: {json.dumps({'message': detail})}\n\n"
-        except AIProviderError:
-            logger.exception("Local AI stream failed for task %s", task.id)
-            detail = "Ollama couldn't finish that response. Check that it's running and the model is available."
-            db.rollback()
-            fail_task(db, task.id, detail)
-            yield f"event: error\ndata: {json.dumps({'message': detail})}\n\n"
-        except httpx.HTTPError:
-            logger.exception("AI provider stream failed for task %s", task.id)
-            detail = "The AI service could not complete the request."
-            db.rollback()
             fail_task(db, task.id, detail)
             yield f"event: error\ndata: {json.dumps({'message': detail})}\n\n"
         except asyncio.CancelledError:

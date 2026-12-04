@@ -4,7 +4,7 @@ from app.ai.ollama_client import OllamaClient
 from app.ai.personality import DEFAULT_PERSONALITY, system_prompt
 from app.ai.provider_manager import ProviderManager
 from app.config import Settings
-from app.ai.router import AIRouter, ProviderError
+from app.ai.router import AIRouter
 
 
 class AIManager:
@@ -17,7 +17,7 @@ class AIManager:
         self.ollama = ollama or OllamaClient(settings)
         self.providers = ProviderManager(settings, self.ollama)
         self.personality = DEFAULT_PERSONALITY
-        self.router = AIRouter(settings)
+        self.router = AIRouter(settings, self.ollama)
 
     def _messages(
         self,
@@ -34,27 +34,39 @@ class AIManager:
         history: list[tuple[str, str]],
         preferences: list[tuple[str, str]] | None = None,
     ) -> str:
-        if self.settings.effective_ai_provider == "ollama" and self.settings.default_ai_provider is None:
-            return await self.ollama.generate(self._messages(history, preferences or []))
-        content, _ = await self.router.generate(
+        content, _ = await self.generate_with_instruction(
             self._messages(history, preferences or [])[1:],
             system_prompt(self.personality, preferences or []),
-            self.settings.effective_ai_provider,
         )
         return content
+
+    async def generate_with_instruction(
+        self,
+        messages: list[dict[str, str]],
+        instruction: str,
+        provider: str | None = None,
+    ) -> tuple[str, str]:
+        return await self.router.generate(messages, instruction, provider)
+
+    async def is_available(self) -> bool:
+        return await self.router.is_available()
 
     async def stream(
         self,
         history: list[tuple[str, str]],
         preferences: list[tuple[str, str]] | None = None,
     ) -> AsyncIterator[str]:
-        if self.settings.effective_ai_provider == "ollama" and self.settings.default_ai_provider is None:
-            async for text in self.ollama.stream(self._messages(history, preferences or [])):
-                yield text
-            return
-        async for text, _ in self.router.stream(
+        async for text, _ in self.stream_with_instruction(
             self._messages(history, preferences or [])[1:],
             system_prompt(self.personality, preferences or []),
-            self.settings.effective_ai_provider,
         ):
             yield text
+
+    async def stream_with_instruction(
+        self,
+        messages: list[dict[str, str]],
+        instruction: str,
+        provider: str | None = None,
+    ) -> AsyncIterator[tuple[str, str]]:
+        async for delta in self.router.stream(messages, instruction, provider):
+            yield delta

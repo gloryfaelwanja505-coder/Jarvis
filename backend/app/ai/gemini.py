@@ -9,6 +9,14 @@ import httpx
 from app.config import Settings
 
 logger = logging.getLogger(__name__)
+_STREAM_END = object()
+
+
+def _next_or_end(iterator: Any) -> Any:
+    try:
+        return next(iterator)
+    except StopIteration:
+        return _STREAM_END
 
 
 class GeminiError(RuntimeError):
@@ -42,7 +50,7 @@ class GeminiProvider:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    def _client(self) -> Any:
+    def _client(self, timeout: float | None = None) -> Any:
         if self.settings.gemini_api_key is None or not self.settings.gemini_api_key.get_secret_value().strip():
             raise GeminiError("Gemini API key is not configured.")
         try:
@@ -53,7 +61,9 @@ class GeminiProvider:
 
         return genai.Client(
             api_key=self.settings.gemini_api_key.get_secret_value(),
-            http_options=types.HttpOptions(timeout=int(self.settings.ai_request_timeout * 1000)),
+            http_options=types.HttpOptions(
+                timeout=int((timeout or self.settings.ai_request_timeout) * 1000)
+            ),
         )
 
     @staticmethod
@@ -78,24 +88,42 @@ class GeminiProvider:
             return GeminiError("Gemini network connection failed.")
         return GeminiError("Gemini request failed. Check network access and API configuration.")
 
-    async def list_models(self) -> list[str]:
+    @staticmethod
+    async def _close_client(client: Any) -> None:
+        close = getattr(client, "close", None)
+        if callable(close):
+            await asyncio.to_thread(close)
+
+    async def list_models(self, timeout: float | None = None) -> list[str]:
+        client = None
         try:
-            client = self._client()
+            client = self._client(timeout)
             pager = await asyncio.to_thread(client.models.list)
-            models: list[str] = []
-            for model in pager:
-                supported = getattr(model, "supported_actions", None) or getattr(model, "supported_generation_methods", None) or []
-                if not supported or "generateContent" in supported or "generate_content" in supported:
-                    name = getattr(model, "name", None)
-                    if isinstance(name, str):
-                        models.append(self._model_name(name))
-            return sorted(set(models))
+            def collect_models() -> list[str]:
+                result: list[str] = []
+                for model in pager:
+                    supported = (
+                        getattr(model, "supported_actions", None)
+                        or getattr(model, "supported_generation_methods", None)
+                        or []
+                    )
+                    if not supported or "generateContent" in supported or "generate_content" in supported:
+                        name = getattr(model, "name", None)
+                        if isinstance(name, str):
+                            result.append(self._model_name(name))
+                return sorted(set(result))
+
+            return await asyncio.to_thread(collect_models)
         except GeminiError:
             raise
         except Exception as exc:
             raise self._diagnostic(exc) from exc
+        finally:
+            if client is not None:
+                await self._close_client(client)
 
     async def generate(self, messages: Sequence[dict[str, str]], instruction: str) -> tuple[str, Any]:
+        client = None
         try:
             client = self._client()
             response = await asyncio.wait_for(
@@ -121,8 +149,22 @@ class GeminiProvider:
             raise
         except Exception as exc:
             raise self._diagnostic(exc) from exc
+        finally:
+            if client is not None:
+                await self._close_client(client)
 
     async def stream(self, messages: Sequence[dict[str, str]], instruction: str) -> AsyncIterator[str]:
+        async for text, _ in self.stream_events(messages, instruction):
+            if text:
+                yield text
+
+    async def stream_events(
+        self,
+        messages: Sequence[dict[str, str]],
+        instruction: str,
+    ) -> AsyncIterator[tuple[str, Any]]:
+        client = None
+        stream = None
         try:
             client = self._client()
             stream = await asyncio.to_thread(
@@ -137,14 +179,28 @@ class GeminiProvider:
                 ],
                 config={"system_instruction": instruction},
             )
-            for response in stream:
+            iterator = iter(stream)
+            usage = None
+            while True:
+                response = await asyncio.to_thread(_next_or_end, iterator)
+                if response is _STREAM_END:
+                    break
                 text = response.text or ""
                 if text:
-                    yield text
+                    yield text, None
+                usage = getattr(response, "usage_metadata", None) or usage
+            yield "", usage
         except GeminiError:
             raise
         except Exception as exc:
             raise self._diagnostic(exc) from exc
+        finally:
+            if stream is not None:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    await asyncio.to_thread(close)
+            if client is not None:
+                await self._close_client(client)
 
     async def test_connection(self) -> dict[str, object]:
         if self.settings.gemini_api_key is None or not self.settings.gemini_api_key.get_secret_value().strip():

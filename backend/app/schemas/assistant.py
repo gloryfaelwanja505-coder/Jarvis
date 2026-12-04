@@ -3,9 +3,13 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class AIProviderSelection(BaseModel):
+    provider: str = Field(pattern="^(auto|openai|deepseek|gemini|groq|ollama)$")
+
+
 class ModelSelection(BaseModel):
     model: str = Field(min_length=1, max_length=160)
-    provider: str | None = Field(default=None, pattern="^(openai|deepseek|gemini|ollama)$")
+    provider: str | None = Field(default=None, pattern="^(openai|deepseek|gemini|groq|ollama)$")
 
 
 class PersonalityUpdate(BaseModel):

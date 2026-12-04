@@ -1,22 +1,36 @@
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
-
-from openai import OpenAIError
 
 from app.api.routes import chat as chat_routes
 
 
-def mock_client(response_text: str = "At your service.") -> AsyncMock:
-    client = AsyncMock()
-    client.__aenter__.return_value = client
-    client.__aexit__.return_value = None
-    client.responses.create.return_value = SimpleNamespace(output_text=response_text)
-    return client
+def install_generation(manager, response_text: str = "At your service.", model: str = "gpt-4.1-mini"):
+    manager.generate_with_instruction = AsyncMock(return_value=(response_text, model))
+    return manager.generate_with_instruction
 
 
-def test_health_does_not_expose_credentials(client) -> None:
+def install_stream(manager, deltas: list[str], model: str = "gpt-4.1-mini"):
+    async def stream(_messages, _instruction):
+        for delta in deltas:
+            yield delta, model
+
+    manager.stream_with_instruction = stream
+
+
+def test_health_does_not_expose_credentials(client, monkeypatch) -> None:
+    monkeypatch.setattr(
+        client.app.state.ai_manager.router,
+        "selected_status",
+        AsyncMock(
+            return_value={
+                "provider": "openai",
+                "configured": True,
+                "available": True,
+                "model": "gpt-4.1-mini",
+            }
+        ),
+    )
     response = client.get("/api/health")
 
     assert response.status_code == 200
@@ -29,7 +43,11 @@ def test_health_does_not_expose_credentials(client) -> None:
         "model": "gpt-4.1-mini",
         "calling_auth_configured": True,
         "scheduler_running": True,
+        "auth_configured": True,
+        "local_only": False,
     }
+    assert client.get("/api/ready").json() == {"status": "ready"}
+    assert client.get("/api/memory").headers["cache-control"] == "no-store"
 
 
 def test_system_metrics_returns_live_cpu_and_memory_values(client) -> None:
@@ -68,9 +86,8 @@ def test_wake_word_websocket_uses_local_detector(client) -> None:
     assert client.get("/api/voice/status").json()["wake_word_listening"] is False
 
 
-def test_chat_saves_user_and_assistant_messages(client, monkeypatch) -> None:
-    fake_client = mock_client()
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+def test_chat_saves_user_and_assistant_messages(client) -> None:
+    generate = install_generation(client.app.state.ai_manager)
 
     response = client.post("/api/chat", json={"message": "Hello, JARVIS."})
 
@@ -86,27 +103,18 @@ def test_chat_saves_user_and_assistant_messages(client, monkeypatch) -> None:
     ]
     assert conversation.json()["tasks"][0]["status"] == "completed"
     assert conversation.json()["tasks"][0]["stage"] == "completed"
-    assert fake_client.responses.create.await_args.kwargs["model"] == "gpt-4.1-mini"
+    assert generate.await_count == 1
+    assert generate.await_args.args[0] == [{"role": "user", "content": "Hello, JARVIS."}]
 
 
-def test_chat_uses_configured_ollama_model(client, monkeypatch) -> None:
-    settings = client.app.state.settings.model_copy(
-        update={
-            "ai_provider": "ollama",
-            "ollama_model": "llama3.2:1b",
-            "openai_api_key": None,
-        }
-    )
-    client.app.state.settings = settings
-    class FakeManager:
-        personality = "test personality"
-
-        async def generate(self, messages, preferences):
-            assert messages == [("user", "Keep this local.")]
-            assert preferences == []
-            return "A local reply."
-
-    client.app.state.ai_manager = FakeManager()
+def test_chat_uses_configured_ollama_model(client) -> None:
+    settings = client.app.state.settings
+    settings.ai_provider = "ollama"
+    settings.default_ai_provider = "ollama"
+    settings.ollama_model = "llama3.2:1b"
+    client.app.state.ai_manager.router.settings = settings
+    client.app.state.ai_manager.personality = "test personality"
+    install_generation(client.app.state.ai_manager, "A local reply.", "llama3.2:1b")
     response = client.post("/api/chat", json={"message": "Keep this local."})
 
     assert response.status_code == 200
@@ -114,19 +122,14 @@ def test_chat_uses_configured_ollama_model(client, monkeypatch) -> None:
     assert response.json()["model"] == "llama3.2:1b"
 
 
-def test_streaming_chat_uses_ollama_deltas(client, monkeypatch) -> None:
-    client.app.state.settings = client.app.state.settings.model_copy(
-        update={"ai_provider": "ollama", "ollama_model": "llama3.2:1b"}
-    )
-
-    class FakeManager:
-        personality = "test personality"
-
-        async def stream(self, _messages, _preferences):
-            yield "Local "
-            yield "reply."
-
-    client.app.state.ai_manager = FakeManager()
+def test_streaming_chat_uses_ollama_deltas(client) -> None:
+    settings = client.app.state.settings
+    settings.ai_provider = "ollama"
+    settings.default_ai_provider = "ollama"
+    settings.ollama_model = "llama3.2:1b"
+    client.app.state.ai_manager.router.settings = settings
+    client.app.state.ai_manager.personality = "test personality"
+    install_stream(client.app.state.ai_manager, ["Local ", "reply."], "llama3.2:1b")
     response = client.post("/api/chat/stream", json={"message": "Keep this local."})
 
     assert response.status_code == 200
@@ -136,9 +139,8 @@ def test_streaming_chat_uses_ollama_deltas(client, monkeypatch) -> None:
     assert '"model": "llama3.2:1b"' in response.text
 
 
-def test_chat_continues_existing_conversation(client, monkeypatch) -> None:
-    fake_client = mock_client("I remember our conversation.")
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+def test_chat_continues_existing_conversation(client) -> None:
+    generate = install_generation(client.app.state.ai_manager, "I remember our conversation.")
     first = client.post("/api/chat", json={"message": "Remember this context."}).json()
 
     response = client.post(
@@ -150,7 +152,7 @@ def test_chat_continues_existing_conversation(client, monkeypatch) -> None:
     )
 
     assert response.status_code == 200
-    prompt = fake_client.responses.create.await_args.kwargs["input"]
+    prompt = generate.await_args.args[0]
     assert [item["role"] for item in prompt] == ["user", "assistant", "user"]
 
 
@@ -160,9 +162,7 @@ def test_chat_validates_input(client) -> None:
 
 
 def test_chat_requires_api_key_without_saving_message(client) -> None:
-    client.app.state.settings = client.app.state.settings.model_copy(
-        update={"openai_api_key": None}
-    )
+    client.app.state.settings.openai_api_key = None
 
     response = client.post("/api/chat", json={"message": "Hello"})
 
@@ -170,25 +170,18 @@ def test_chat_requires_api_key_without_saving_message(client) -> None:
     assert client.get("/api/conversations").json() == []
 
 
-def test_chat_reports_openai_errors(client, monkeypatch) -> None:
-    fake_client = mock_client()
-    fake_client.responses.create.side_effect = OpenAIError("upstream unavailable")
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+def test_chat_reports_provider_errors(client) -> None:
+    generate = AsyncMock(side_effect=chat_routes.ProviderError("openai", "OpenAI is unavailable."))
+    client.app.state.ai_manager.generate_with_instruction = generate
 
     response = client.post("/api/chat", json={"message": "Hello"})
 
     assert response.status_code == 502
-    assert response.json()["detail"] == "The AI service could not complete the request."
+    assert response.json()["detail"] == "OpenAI is unavailable."
 
 
-def test_streaming_chat_saves_complete_response(client, monkeypatch) -> None:
-    async def deltas():
-        yield SimpleNamespace(type="response.output_text.delta", delta="Streamed ")
-        yield SimpleNamespace(type="response.output_text.delta", delta="reply.")
-
-    fake_client = mock_client()
-    fake_client.responses.create.return_value = deltas()
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+def test_streaming_chat_saves_complete_response(client) -> None:
+    install_stream(client.app.state.ai_manager, ["Streamed ", "reply."])
 
     response = client.post("/api/chat/stream", json={"message": "Stream this."})
 
@@ -201,16 +194,17 @@ def test_streaming_chat_saves_complete_response(client, monkeypatch) -> None:
     assert conversation["messages"][-1]["content"] == "Streamed reply."
 
 
-def test_streaming_chat_retry_uses_the_saved_task_without_duplicate_messages(client, monkeypatch) -> None:
-    async def deltas():
-        yield SimpleNamespace(type="response.output_text.delta", delta="Recovered reply.")
+def test_streaming_chat_retry_uses_the_saved_task_without_duplicate_messages(client) -> None:
+    attempts = 0
 
-    fake_client = mock_client()
-    fake_client.responses.create.side_effect = [
-        OpenAIError("temporary outage"),
-        deltas(),
-    ]
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+    async def stream(_messages, _instruction):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise chat_routes.ProviderError("router", "Temporary provider outage.")
+        yield "Recovered reply.", "gpt-4.1-mini"
+
+    client.app.state.ai_manager.stream_with_instruction = stream
     task_id = str(uuid4())
 
     first = client.post(
@@ -242,12 +236,11 @@ def test_streaming_chat_retry_uses_the_saved_task_without_duplicate_messages(cli
     assert [message["role"] for message in conversation["messages"]] == ["user", "assistant"]
     assert conversation["tasks"][0]["status"] == "completed"
     assert conversation["tasks"][0]["attempt_count"] == 2
-    assert fake_client.responses.create.await_count == 2
+    assert attempts == 2
 
 
-def test_chat_task_id_cannot_be_reused_for_another_message(client, monkeypatch) -> None:
-    fake_client = mock_client()
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+def test_chat_task_id_cannot_be_reused_for_another_message(client) -> None:
+    generate = install_generation(client.app.state.ai_manager)
     task_id = str(uuid4())
     first = client.post("/api/chat", json={"message": "Original message.", "task_id": task_id})
     assert first.status_code == 200
@@ -257,18 +250,17 @@ def test_chat_task_id_cannot_be_reused_for_another_message(client, monkeypatch) 
         json={"message": "Different message.", "task_id": task_id},
     )
     assert duplicate.status_code == 409
-    assert fake_client.responses.create.await_count == 1
+    assert generate.await_count == 1
 
 
 def test_chat_timeout_is_recorded_and_reported(client, monkeypatch) -> None:
     import asyncio
 
-    async def delayed_response(**_kwargs):
+    async def delayed_response(*_args, **_kwargs):
         await asyncio.sleep(0.05)
 
-    fake_client = mock_client()
-    fake_client.responses.create.side_effect = delayed_response
-    monkeypatch.setattr(chat_routes, "create_openai_client", lambda _: fake_client)
+    manager = client.app.state.ai_manager
+    manager.generate_with_instruction = delayed_response
     monkeypatch.setattr(chat_routes, "CHAT_TIMEOUT_SECONDS", 0.001)
     task_id = str(uuid4())
 

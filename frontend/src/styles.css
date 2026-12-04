@@ -32,6 +32,22 @@ body {
     url("/whatsapp-bg.jpg") center/cover no-repeat fixed;
   color: #f1f5f1;
 }
+ .auth-screen { display:grid; min-height:100vh; place-items:center; padding:24px; background:radial-gradient(ellipse at 50% 20%,rgba(27,81,56,.32),transparent 55%),#050a08; }
+.auth-card { display:flex; flex-direction:column; gap:13px; width:min(100%,420px); padding:32px; border:1px solid var(--border); border-radius:14px; background:rgba(11,21,17,.96); box-shadow:0 24px 80px rgba(0,0,0,.4); }
+.auth-eyebrow { color:var(--emerald); font:11px var(--mono); letter-spacing:.14em; }
+.auth-card h1 { margin:0; font-size:26px; }
+.auth-card p { margin:0 0 8px; color:var(--muted); line-height:1.55; }
+.auth-card label { color:#ccd7ce; font-size:13px; }
+.auth-card input { padding:12px; border:1px solid var(--border); border-radius:7px; color:#f1f5f1; background:#07100c; }
+.auth-password-field { position:relative; }
+.auth-password-field input { box-sizing:border-box; width:100%; padding-right:68px; }
+.auth-password-field button { position:absolute; top:50%; right:6px; padding:5px 8px; border:0; background:transparent; color:var(--muted); font-size:12px; transform:translateY(-50%); }
+.auth-password-field button:hover { color:#c8f4d8; }
+.auth-card button,.session-logout { padding:10px 14px; border:1px solid rgba(0,230,118,.35); border-radius:7px; background:rgba(0,230,118,.1); color:#c8f4d8; cursor:pointer; }
+.auth-card button:disabled { opacity:.55; cursor:not-allowed; }
+.auth-card .auth-warning { padding:11px; border:1px solid rgba(237,185,75,.3); border-radius:7px; color:#f1d89e; font-size:12px; overflow-wrap:anywhere; }
+.auth-card .auth-error { color:#ff9b9b; }
+.session-logout { padding:6px 10px; font-size:11px; }
 button, textarea { font: inherit; }
 button { color: inherit; }
 button:focus-visible, textarea:focus-visible { outline: 2px solid rgba(81, 217, 239, .65); outline-offset: 3px; }
@@ -187,6 +203,7 @@ h1 em { color: #7e8da2; font-style: normal; font-weight: 400; }
 .system-status-card { padding: 12px 10px; border: 1px solid var(--border); border-radius: 12px; background: rgba(15, 32, 28, 0.85); }
 .status-row { display: flex; align-items: center; gap: 8px; color: #def4e5; font-size: 11px; }
 .system-online { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3ce197; box-shadow: 0 0 13px rgba(60, 225, 151, 0.7); }
+.system-offline { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #ec6a6a; box-shadow: 0 0 10px rgba(236, 106, 106, 0.45); }
 .status-meta { margin-top: 7px; color: #8ca79a; font-size: 10px; line-height: 1.6; }
 .profile-button { padding-top: 12px; }
 .profile-label small { color: #7fa08d; }

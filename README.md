@@ -6,12 +6,20 @@ control plane. Calls default to disabled. Internet audio, online AI providers,
 and chargeable telephone calls are reported as unavailable until their
 dependencies and explicit permissions are configured.
 
+The initial release is intended for one trusted user. Private API routes require
+a password-authenticated, HttpOnly session. Local Ollama is the default; cloud
+providers and cloud fallback are disabled unless explicitly enabled in the
+backend configuration.
+
 ## What works
 
 - Local Ollama chat with persistent conversation history by default. Ollama
   responses stream into the UI and chat data stays on-device when Ollama runs
-  locally. OpenAI Responses API remains available by selecting another
-  `JARVIS_AI_PROVIDER` and configuring its key.
+  locally. OpenAI Responses API and Gemini are available through the shared AI
+  provider router when explicitly selected and configured.
+- The selected provider and per-provider models persist in the existing
+  assistant profile. Chat, streaming, and call conversations use the same
+  provider routing, timeout, error, and local-only rules.
 - Persistent chat-task status and checkpoints, safe interruption recovery, and
   user-confirmed retries. A completed request ID returns its saved response;
   unfinished work is never replayed automatically.
@@ -26,8 +34,9 @@ dependencies and explicit permissions are configured.
   after a backend restart.
 - Token-protected schedule/history APIs and WebSocket signaling; optional
   HTTPS/WSS enforcement.
-- Optional Ollama, Gemini, and Groq voice-conversation backends. Ollama is the
-  default and can operate locally when a matching model is installed.
+- Optional Ollama, OpenAI, Gemini, DeepSeek, and Groq voice-conversation
+  backends. Ollama is the default and can operate locally when a matching model
+  is installed.
 - Optional WebRTC audio with authenticated SDP/ICE signaling, microphone and
   speaker controls, browser reconnection, and local Whisper/Piper adapters.
 - Optional Twilio outbound telephone calls and signed status/media webhooks.
@@ -49,7 +58,12 @@ cannot wake a powered-off laptop or closed browser.
 
 ```bash
 cp backend/.env.example backend/.env
+chmod 600 backend/.env
 ```
+
+Set `JARVIS_AUTH_PASSWORD` in `backend/.env` to a unique password of at least
+12 characters before starting. Never use an example password or commit
+`backend/.env`.
 
 Generate a private calling token:
 
@@ -67,9 +81,9 @@ commit the file. Install and start the local app:
 
 Open <http://127.0.0.1:5173>. The API listens on
 <http://127.0.0.1:8000>; health is at `/api/health`. The scripts run in the
-foreground; use Ctrl+C to stop them. The backend binds to localhost by default.
-Calling settings and call history require the configured access token in the
-calling dashboard.
+foreground; use Ctrl+C to stop them. The backend and frontend development
+servers bind to localhost by default. Calling settings and call history also
+require the configured calling access token in the calling dashboard.
 
 For manual setup, create a Python virtual environment, install
 `backend/requirements.txt`, run `uvicorn app.main:app` from `backend/`, and run
@@ -116,19 +130,31 @@ voice features unavailable.
 
 ## AI provider configuration
 
-Calling uses the provider selected by `JARVIS_AI_PROVIDER`; chat uses Ollama
-when selected and otherwise retains the OpenAI Responses API:
+`LOCAL_ONLY=true`, `DEFAULT_AI_PROVIDER=ollama`, and
+`ALLOW_CLOUD_FALLBACK=false` are the safe defaults. In local-only mode JARVIS
+rejects cloud provider selection and does not probe cloud providers from its
+status endpoint. Ollama must be running with the configured model. An
+unavailable local model results in a visible failure; prompts are not sent to
+a cloud provider.
+
+To opt into cloud AI, set `LOCAL_ONLY=false`, explicitly choose a provider, and
+configure its credentials. Cloud fallback remains disabled unless explicitly
+enabled with `ALLOW_CLOUD_FALLBACK=true`. Cloud provider requests send the
+conversation context to that provider.
 
 | Provider | Required settings | Data handling |
 | --- | --- | --- |
 | `ollama` (default) | Running Ollama and a matching `JARVIS_OLLAMA_MODEL` | On-device when Ollama runs locally |
+| `openai` | `OPENAI_API_KEY`, optional `OPENAI_MODEL` | Conversation context is sent to OpenAI |
 | `gemini` | `JARVIS_GEMINI_API_KEY`, optional `JARVIS_GEMINI_MODEL` | Transcript text is sent to Google |
+| `deepseek` | `DEEPSEEK_API_KEY`, optional `DEEPSEEK_MODEL` | Transcript text is sent to DeepSeek |
 | `groq` | `JARVIS_GROQ_API_KEY`, optional `JARVIS_GROQ_MODEL` | Transcript text is sent to Groq |
 
-Chat supports Ollama and the existing OpenAI Responses API path. To use OpenAI
-for chat instead, set `JARVIS_AI_PROVIDER=openai` and configure `OPENAI_API_KEY`.
-Gemini and Groq remain supported by scheduled calling; chat does not silently
-fall back to a cloud provider when local Ollama is unavailable.
+The authenticated dashboard can persist provider and model selections. Provider
+status verifies access to the configured model through the provider's model
+catalog; it does not send a generation request. "Connected" is shown only when
+that check succeeds. Local-only mode rejects cloud selection, skips cloud
+status probes, and never falls back to a cloud provider.
 
 Speech recognition runs locally. Audio is processed in memory and is not
 recorded. The transcribed text is sent to the selected AI provider to generate
@@ -157,22 +183,49 @@ the automated tests.
 
 ## Production and availability
 
+- Build and serve the frontend from FastAPI (not Vite's development server):
+
+  ```bash
+  npm --prefix frontend ci
+  npm --prefix frontend run build
+  ./scripts/start-production.sh
+  ```
+
+  `start-production.sh` serves the built app and API from one origin, uses one
+  Uvicorn worker (required for the in-process scheduler/session state), and
+  binds to localhost unless explicitly configured otherwise. Docker is not
+  required. Keep the environment file mode `0600`.
 - Terminate TLS at a trusted reverse proxy and set `JARVIS_REQUIRE_HTTPS=true`.
-  Ensure Uvicorn trusts only that proxy's forwarded headers so HTTPS/WSS is
-  recognized correctly.
+  Set `JARVIS_FORWARDED_ALLOW_IPS` to the exact proxy IP(s) and configure
+  `JARVIS_CORS_ORIGINS` to the exact public dashboard origin. The production
+  script trusts only `127.0.0.1` for forwarded headers by default; do not set
+  the value to `*` on a reachable interface.
+- `GET /api/health` reports process/scheduler health and the verified selected
+  provider status; provider checks are bounded to five seconds.
+  `GET /api/ready` returns 200 after migrations and scheduler startup and 503
+  otherwise.
 - Use a single Uvicorn worker for the in-process scheduler and call signaling.
   The SQLite database is appropriate for a single-host deployment; configure a
   PostgreSQL SQLAlchemy URL and install a PostgreSQL driver for a larger
   deployment.
-- Set `JARVIS_CORS_ORIGINS` to the exact dashboard origin(s). Do not expose the
-  development Vite server publicly.
+- The frontend and backend must be served from the same origin. Do not expose
+  the development Vite server publicly.
+- Back up SQLite while the app is stopped, or use SQLite's online backup API.
+  For a quick offline copy, stop JARVIS and copy `data/jarvis.db` to protected
+  backup storage. Test restoration on a separate copy before relying on it.
+- The single-user session expires after eight hours. Sessions are held in
+  process memory and are invalidated on logout or server restart. Login is
+  limited to five failed attempts per client IP in a 15-minute window.
+- AI usage counts are process-local. Pricing may be unknown, and the optional
+  monthly-spending setting is not enforced; do not rely on it as a billing cap.
 - Keep the backend on an always-on host for reliable scheduling. When it starts
   after a scheduled time, it records the missed occurrence instead of silently
   placing a late call. Calls interrupted by a backend restart are marked failed.
-- Chat requests interrupted by a restart or graceful shutdown are marked
-  interrupted in the conversation history. JARVIS does not automatically repeat
-  them; the user can request one bounded retry. Chat generation times out after
-  90 seconds. Chat currently has no tools for sending messages, emails, or
+- Chat requests interrupted by cancellation, restart, or graceful shutdown are
+  marked interrupted in the conversation history. JARVIS does not automatically
+  repeat them; the user can request one bounded retry. Provider requests use
+  `AI_REQUEST_TIMEOUT` (default 60 seconds); the chat task has a 90-second
+  upper bound. Chat currently has no tools for sending messages, emails, or
   initiating calls.
 - Do not put AI or telephony credentials in frontend files, browser storage, or
   source control. Protect the SQLite database and `.env` file.
@@ -184,8 +237,13 @@ closed.
 ## API
 
 - `GET /api/health` — process and scheduler status.
-- `GET /api/ai/status` and `PUT /api/ai/model` — local Ollama status and
-  selection from installed models.
+- `GET /api/ready` — startup and migration readiness.
+- `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/session` —
+  single-user session endpoints. Private APIs require the HttpOnly session
+  cookie; writes also require same-origin request verification.
+- `GET /api/ai/status`, `GET /api/ai/providers`, `POST
+  /api/ai/providers/{provider}/test`, `PUT /api/ai/provider`, and `PUT
+  /api/ai/model` — provider status and persisted provider/model selection.
 - `GET|POST /api/memory`, `DELETE /api/memory/{id}` — explicitly approved
   preferences stored locally and included as conversation context.
 - `GET /api/voice/status`, `POST /api/voice/transcribe`,
@@ -196,7 +254,7 @@ closed.
   `POST /api/actions/{id}/approve` — local email/message drafts and audit trail.
   Approval does not send anything; Gmail/SMS/WhatsApp adapters are unavailable.
 - `POST /api/chat` and `POST /api/chat/stream` — local Ollama by default, or
-  OpenAI Responses API when selected.
+  any explicitly selected and configured provider.
 - `GET /api/conversations/{id}` also returns the conversation's latest chat task
   statuses for interruption recovery. Chat requests may provide a UUID
   `task_id` to make retries idempotent.
@@ -221,10 +279,12 @@ npm test
 npm run build
 ```
 
-The tests use temporary SQLite databases, mock the OpenAI/Ollama network
-boundaries, verify scheduling/timezones/authentication, and enforce test-mode
-telephone safeguards. They do not prove live provider connectivity, model
-quality, real browser microphone negotiation, or Twilio billing behavior.
+The tests use temporary SQLite databases and mock the Ollama, OpenAI, and
+Gemini network boundaries; they verify provider persistence, model selection,
+streaming, timeout/cancellation behavior, and local-only routing as well as
+scheduling, authentication, and telephone safeguards. They do not prove live
+provider connectivity, model quality, real browser microphone negotiation, or
+Twilio billing behavior.
 
 ## Project layout
 

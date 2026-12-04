@@ -26,11 +26,12 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
 if [[ ! -f backend/.env ]]; then
   cp backend/.env.example backend/.env
-  echo "Created backend/.env. Add OPENAI_API_KEY to enable AI chat."
+  echo "Created backend/.env. Set JARVIS_AUTH_PASSWORD before starting JARVIS."
 fi
+chmod 600 backend/.env
 (
   cd frontend
-  npm install
+  npm ci
 )
 
 echo "JARVIS dependencies are installed."

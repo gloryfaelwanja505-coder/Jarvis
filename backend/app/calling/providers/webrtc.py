@@ -6,6 +6,7 @@ import logging
 import shutil
 from typing import Any
 
+from app.ai.ai_manager import AIManager
 from app.calling.audio.speech_input import WhisperSpeechInput
 from app.calling.audio.speech_output import PiperSpeechOutput
 from app.calling.audio.voice_activity import VoiceActivityDetector
@@ -25,9 +26,15 @@ def webrtc_dependencies_installed() -> bool:
 
 
 class WebRTCVoiceProvider:
-    def __init__(self, settings: Settings, session_factory: Any) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        session_factory: Any,
+        ai_manager: AIManager | None = None,
+    ) -> None:
         self.settings = settings
         self.session_factory = session_factory
+        self.ai_manager = ai_manager or AIManager(settings)
         self._peers: dict[str, Any] = {}
         self._tracks: dict[str, Any] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -140,7 +147,7 @@ class WebRTCVoiceProvider:
             detector = VoiceActivityDetector()
             speech_input = WhisperSpeechInput(self.settings)
             speech_output = PiperSpeechOutput(self.settings)
-            engine = ConversationEngine(self.settings)
+            engine = ConversationEngine(self.settings, self.ai_manager)
             history: deque[tuple[str, str]] = deque(maxlen=20)
             response_task: asyncio.Task[None] | None = None
             try:
