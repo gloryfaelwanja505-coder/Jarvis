@@ -557,6 +557,21 @@ export default function App() {
     }
   };
 
+  const testProvider = async (provider) => {
+    try {
+      const result = await testAIProvider(provider);
+      setProviderCatalog((current) => current && ({
+        ...current,
+        providers: (current.providers || []).map((item) =>
+          item.provider === provider ? result : item,
+        ),
+      }));
+      setError("");
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  };
+
   const submitMemory = async (event) => {
     event.preventDefault();
     if (!memoryApproved) {
@@ -793,6 +808,9 @@ export default function App() {
           setAIStatus((current) => ({ ...current, personality: saved.personality }));
           setNotice("Assistant personality saved.");
         }}
+        providerCatalog={providerCatalog}
+        onSelectProvider={selectProvider}
+        onTestProvider={testProvider}
         onBackgroundState={(listening) => setVoiceStatus((current) => ({ ...(current || {}), wake_word_listening: listening, microphone_active: listening }))}
         onSendMessage={(text) => {
           setActivePage("Conversations");

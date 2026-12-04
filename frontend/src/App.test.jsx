@@ -114,6 +114,7 @@ describe("JARVIS voice-first home", () => {
     const fetchMock = installFetch();
     render(<App />);
 
+    await screen.findByText("24%");
     fireEvent.click(await screen.findByRole("button", { name: /llama3.2:1b.*Local/i }));
     fireEvent.click(screen.getByRole("button", { name: /qwen2.5:1.5b/i }));
 
@@ -133,10 +134,12 @@ describe("JARVIS voice-first home", () => {
       },
     });
     render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
 
-    expect(await screen.findByText("Verified connection")).toBeInTheDocument();
-    expect(screen.getByText("Configured · unavailable")).toBeInTheDocument();
-    expect(screen.getByText("Not configured")).toBeInTheDocument();
+    const providerSettings = screen.getByRole("heading", { name: "Provider settings" }).closest("section");
+    expect(await within(providerSettings).findByText("Connection verified")).toBeInTheDocument();
+    expect(within(providerSettings).getByText("Configured · unavailable")).toBeInTheDocument();
+    expect(within(providerSettings).getByText("Not configured")).toBeInTheDocument();
     expect(screen.queryByText("Claude")).not.toBeInTheDocument();
   });
 

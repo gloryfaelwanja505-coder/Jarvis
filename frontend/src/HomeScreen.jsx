@@ -395,6 +395,7 @@ function HomeWorkspace({
   health,
   systemMetrics,
   aiStatus,
+  providerCatalog,
   voiceStatus,
   backgroundListening,
   backgroundEnabled,
@@ -402,6 +403,9 @@ function HomeWorkspace({
   onBack,
   onRunAction,
   onSavePersonality,
+  onSelectModel,
+  onSelectProvider,
+  onTestProvider,
   onError,
   onToggleBackgroundListening,
 }) {
@@ -500,6 +504,70 @@ function HomeWorkspace({
             <div className="workspace-metric"><span>Backend</span><strong>{health?.status === "ok" ? "Connected" : "Unavailable"}</strong></div>
             {aiStatus?.error && <p className="workspace-note">{aiStatus.error}</p>}
           </section>
+          {workspace === "Settings" && (
+            <section className="home-workspace-card provider-management">
+              <span className="mono-label">AI PROVIDERS</span>
+              <h2>Provider settings</h2>
+              <p>Provider and model choices are saved in JARVIS settings. A connection is shown only after the backend verifies the configured model.</p>
+              <label>
+                Default AI provider
+                <select
+                  aria-label="Default AI provider"
+                  value={providerCatalog?.default_provider || "ollama"}
+                  onChange={(event) => void onSelectProvider?.(event.target.value)}
+                >
+                  <option value="auto" disabled={providerCatalog?.local_only}>Auto</option>
+                  <option value="openai" disabled={providerCatalog?.local_only}>OpenAI</option>
+                  <option value="gemini" disabled={providerCatalog?.local_only}>Gemini</option>
+                  <option value="ollama">Ollama</option>
+                </select>
+              </label>
+              {(providerCatalog?.providers || []).map((provider) => (
+                <div className="workspace-metric" key={provider.provider}>
+                  <span>{provider.provider} · {provider.model}</span>
+                  <strong>
+                    {provider.state === "disabled"
+                      ? "Disabled by local-only mode"
+                      : provider.available
+                        ? "Connection verified"
+                        : provider.configured
+                          ? "Configured · unavailable"
+                          : "Not configured"}
+                  </strong>
+                  <button
+                    type="button"
+                    disabled={providerCatalog?.local_only && provider.provider !== "ollama"}
+                    onClick={() => void onTestProvider?.(provider.provider)}
+                  >
+                    Test
+                  </button>
+                </div>
+              ))}
+              {providerCatalog?.providers?.length > 0 && (() => {
+                const activeProvider = providerCatalog.providers.find(
+                  (provider) => provider.provider === providerCatalog.default_provider,
+                );
+                if (!activeProvider?.models?.length) return null;
+                return (
+                  <label>
+                    Selected provider model
+                    <select
+                      aria-label="Selected provider model"
+                      value={activeProvider.model}
+                      onChange={(event) => void onSelectModel(event.target.value, activeProvider.provider)}
+                    >
+                      {!activeProvider.models.includes(activeProvider.model) && (
+                        <option value={activeProvider.model}>{activeProvider.model} · unavailable</option>
+                      )}
+                      {activeProvider.models.map((model) => (
+                        <option key={model} value={model}>{model}</option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })()}
+            </section>
+          )}
         </div>
       )}
     </section>
@@ -511,6 +579,7 @@ export default function HomeScreen({
   health,
   systemMetrics,
   aiStatus,
+  providerCatalog,
   voiceStatus,
   history,
   busy,
@@ -522,6 +591,8 @@ export default function HomeScreen({
   onNavigate,
   onSelectModel,
   onSavePersonality,
+  onSelectProvider,
+  onTestProvider,
   onBackgroundState,
   onSendMessage,
   onError,
@@ -660,6 +731,7 @@ export default function HomeScreen({
               health={health}
               systemMetrics={systemMetrics}
               aiStatus={aiStatus}
+              providerCatalog={providerCatalog}
               voiceStatus={voiceStatus}
               backgroundListening={backgroundListening}
               backgroundEnabled={backgroundEnabled}
@@ -667,6 +739,9 @@ export default function HomeScreen({
               onBack={() => onNavigate("Home")}
               onRunAction={onRunAction}
               onSavePersonality={onSavePersonality}
+              onSelectProvider={onSelectProvider}
+              onTestProvider={onTestProvider}
+              onSelectModel={onSelectModel}
               onError={onError}
               onToggleBackgroundListening={() => void toggleBackgroundListening()}
             />
