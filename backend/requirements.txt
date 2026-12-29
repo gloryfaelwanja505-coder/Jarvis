@@ -8,5 +8,6 @@ pydantic-settings>=2.8,<3.0
 psutil>=6.0,<8.0
 alembic>=1.14,<2.0
 APScheduler>=3.10,<4.0
+webauthn>=2.5,<3.0
 pytest>=8.3,<9.0
 httpx>=0.28,<1.0

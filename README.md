@@ -147,6 +147,7 @@ conversation context to that provider.
 | `ollama` (default) | Running Ollama and a matching `JARVIS_OLLAMA_MODEL` | On-device when Ollama runs locally |
 | `openai` | `OPENAI_API_KEY`, optional `OPENAI_MODEL` | Conversation context is sent to OpenAI |
 | `gemini` | `JARVIS_GEMINI_API_KEY`, optional `JARVIS_GEMINI_MODEL` | Transcript text is sent to Google |
+| `claude` | `ANTHROPIC_API_KEY`, optional `CLAUDE_MODEL` | Conversation context is sent to Anthropic |
 | `deepseek` | `DEEPSEEK_API_KEY`, optional `DEEPSEEK_MODEL` | Transcript text is sent to DeepSeek |
 | `groq` | `JARVIS_GROQ_API_KEY`, optional `JARVIS_GROQ_MODEL` | Transcript text is sent to Groq |
 

@@ -37,6 +37,50 @@ export async function signOut() {
   return response.json();
 }
 
+export async function fetchPasskeyRegisterOptions() {
+  const response = await apiFetch("/api/auth/passkey/register/options", { method: "POST" });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail || "Passkey setup could not start.");
+  }
+  return response.json();
+}
+
+export async function verifyPasskeyRegistration(challengeId, credential) {
+  const response = await apiFetch("/api/auth/passkey/register/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ credential: { ...credential, challenge_id: challengeId } }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail || "Passkey setup could not be completed.");
+  }
+  return response.json();
+}
+
+export async function fetchPasskeyAuthenticateOptions() {
+  const response = await apiFetch("/api/auth/passkey/authenticate/options", { method: "POST" });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail || "Face or device sign-in is unavailable.");
+  }
+  return response.json();
+}
+
+export async function verifyPasskeyAuthentication(challengeId, credential) {
+  const response = await apiFetch("/api/auth/passkey/authenticate/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ credential: { ...credential, challenge_id: challengeId } }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail || "Face or device sign-in failed.");
+  }
+  return response.json();
+}
+
 export async function fetchHealth(signal) {
   const response = await apiFetch("/api/health", { signal });
   if (!response.ok) throw new Error(`Health check failed (${response.status}).`);
@@ -207,6 +251,16 @@ export async function fetchConversation(id, signal) {
   const response = await apiFetch(`/api/conversations/${encodeURIComponent(id)}`, { signal });
   if (!response.ok) throw new Error(`Conversation could not be loaded (${response.status}).`);
   return response.json();
+}
+
+export async function deleteConversation(id) {
+  const response = await apiFetch(`/api/conversations/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail || `Conversation could not be deleted (${response.status}).`);
+  }
 }
 
 export async function streamChat(message, conversationId, { signal, taskId, onMeta, onDelta }) {

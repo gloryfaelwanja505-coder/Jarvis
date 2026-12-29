@@ -12,6 +12,7 @@ AI_PROVIDER_MODEL_FIELDS = {
     "deepseek": "deepseek_model",
     "gemini": "gemini_model",
     "groq": "groq_model",
+    "claude": "claude_model",
     "ollama": "ollama_model",
 }
 
@@ -95,6 +96,22 @@ class Settings(BaseSettings):
     debug: bool = Field(default=False, validation_alias=AliasChoices("DEBUG", "JARVIS_DEBUG"))
     groq_api_key: SecretStr | None = None
     groq_model: str = "llama-3.3-70b-versatile"
+    claude_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_API_KEY",
+            "JARVIS_CLAUDE_API_KEY",
+        ),
+    )
+    claude_model: str = Field(
+        default="claude-sonnet-5-6",
+        validation_alias=AliasChoices(
+            "CLAUDE_MODEL",
+            "ANTHROPIC_MODEL",
+            "JARVIS_CLAUDE_MODEL",
+        ),
+    )
     twilio_account_sid: SecretStr | None = None
     twilio_auth_token: SecretStr | None = None
     twilio_from_number: SecretStr | None = None

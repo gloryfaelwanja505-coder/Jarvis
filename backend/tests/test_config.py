@@ -42,3 +42,14 @@ def test_deepseek_settings_use_standard_environment_variables(monkeypatch) -> No
     assert settings.deepseek_api_key.get_secret_value() == "test-deepseek-key"
     assert settings.deepseek_model == "deepseek-reasoner"
     assert settings.deepseek_base_url == "https://api.deepseek.test"
+
+
+def test_claude_settings_use_anthropic_environment_variables(monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.setenv("CLAUDE_MODEL", "claude-test")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.claude_api_key is not None
+    assert settings.claude_api_key.get_secret_value() == "test-anthropic-key"
+    assert settings.claude_model == "claude-test"

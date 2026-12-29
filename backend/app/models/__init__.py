@@ -7,6 +7,7 @@ from app.models.assistant_preferences import (
     AssistantProfile,
 )
 from app.models.calling import CallAttempt, CallSchedule, CallSession, CallingPreferences
+from app.models.passkey import PasskeyCredential
 
 __all__ = [
     "AssistantTask",
@@ -21,4 +22,5 @@ __all__ = [
     "CallingPreferences",
     "Conversation",
     "Message",
+    "PasskeyCredential",
 ]

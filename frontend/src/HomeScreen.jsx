@@ -100,10 +100,9 @@ function ModelMenu({ models, activeModel, provider, open, onSelect, onClose }) {
         <button type="button" key={name} className={name === activeModel ? "is-active" : ""} onClick={() => { onSelect(name); onClose(); }}>
           <span>{name}</span>
           <span className="menu-tag">{provider === "ollama" ? "Local" : "Cloud"}</span>
-          {name === activeModel && <span className="speed-tag">Speed: 8 tok/s</span>}
+          {name === activeModel && <span className="speed-tag">Selected</span>}
         </button>
       )) : <p>No local models are available.</p>}
-      <button type="button" className="menu-disabled" disabled>Coming soon · Add API key</button>
     </div>
   );
 }
@@ -406,8 +405,10 @@ function HomeWorkspace({
   onSelectModel,
   onSelectProvider,
   onTestProvider,
+  testingProvider,
   onError,
   onToggleBackgroundListening,
+  onEnrollPasskey,
 }) {
   const [personality, setPersonality] = useState(aiStatus?.personality || "");
 
@@ -505,6 +506,16 @@ function HomeWorkspace({
             {aiStatus?.error && <p className="workspace-note">{aiStatus.error}</p>}
           </section>
           {workspace === "Settings" && (
+            <section className="home-workspace-card">
+              <span className="mono-label">ADMIN ACCESS</span>
+              <h2>Face & device verification</h2>
+              <p>Enroll a Face ID, Windows Hello, Touch ID, fingerprint, or device-supported passkey. Password login remains the backup.</p>
+              <button type="button" className="background-listening-control" onClick={onEnrollPasskey}>
+                Set up Face or device sign-in
+              </button>
+            </section>
+          )}
+          {workspace === "Settings" && (
             <section className="home-workspace-card provider-management">
               <span className="mono-label">AI PROVIDERS</span>
               <h2>Provider settings</h2>
@@ -513,16 +524,21 @@ function HomeWorkspace({
                 Default AI provider
                 <select
                   aria-label="Default AI provider"
-                  value={providerCatalog?.default_provider || "ollama"}
+                  value={providerCatalog?.default_provider === "ollama" ? "" : providerCatalog?.default_provider || ""}
                   onChange={(event) => void onSelectProvider?.(event.target.value)}
                 >
+                  <option value="" disabled>Select a cloud provider</option>
                   <option value="auto" disabled={providerCatalog?.local_only}>Auto</option>
                   <option value="openai" disabled={providerCatalog?.local_only}>OpenAI</option>
                   <option value="gemini" disabled={providerCatalog?.local_only}>Gemini</option>
-                  <option value="ollama">Ollama</option>
+                  <option value="claude" disabled={providerCatalog?.local_only}>Claude</option>
+                  <option value="deepseek" disabled={providerCatalog?.local_only}>DeepSeek</option>
+                  <option value="groq" disabled={providerCatalog?.local_only}>Groq</option>
                 </select>
               </label>
-              {(providerCatalog?.providers || []).map((provider) => (
+              {(providerCatalog?.providers || [])
+                .filter((provider) => provider.provider !== "ollama")
+                .map((provider) => (
                 <div className="workspace-metric" key={provider.provider}>
                   <span>{provider.provider} · {provider.model}</span>
                   <strong>
@@ -534,17 +550,20 @@ function HomeWorkspace({
                           ? "Configured · unavailable"
                           : "Not configured"}
                   </strong>
+                  {provider.error && <p className="workspace-note">{provider.error}</p>}
                   <button
                     type="button"
-                    disabled={providerCatalog?.local_only && provider.provider !== "ollama"}
+                    disabled={Boolean(testingProvider) || providerCatalog?.local_only}
                     onClick={() => void onTestProvider?.(provider.provider)}
                   >
-                    Test
+                    {testingProvider === provider.provider ? "Testing…" : "Test"}
                   </button>
                 </div>
               ))}
               {providerCatalog?.providers?.length > 0 && (() => {
-                const activeProvider = providerCatalog.providers.find(
+                const activeProvider = providerCatalog.providers
+                  .filter((provider) => provider.provider !== "ollama")
+                  .find(
                   (provider) => provider.provider === providerCatalog.default_provider,
                 );
                 if (!activeProvider?.models?.length) return null;
@@ -593,6 +612,8 @@ export default function HomeScreen({
   onSavePersonality,
   onSelectProvider,
   onTestProvider,
+  testingProvider,
+  onEnrollPasskey,
   onBackgroundState,
   onSendMessage,
   onError,
@@ -741,9 +762,11 @@ export default function HomeScreen({
               onSavePersonality={onSavePersonality}
               onSelectProvider={onSelectProvider}
               onTestProvider={onTestProvider}
+              testingProvider={testingProvider}
               onSelectModel={onSelectModel}
               onError={onError}
               onToggleBackgroundListening={() => void toggleBackgroundListening()}
+              onEnrollPasskey={onEnrollPasskey}
             />
           ) : (
             <>
@@ -755,7 +778,9 @@ export default function HomeScreen({
                 onOpenConversation={onOpenConversation}
               />
               <section className="core-column" aria-label="JARVIS voice assistant">
+            <div className="core-kicker"><span className="core-kicker-dot" /> JARVIS // PERSONAL OPERATING SYSTEM</div>
             <h1>{isLocked ? "Jarvis is locked" : `${greetingFor(now.getHours())}, Newton`}</h1>
+            {!isLocked && <p className="core-subtitle">What shall we accomplish?</p>}
             <div className={`home-core-button state-${effectiveState}`} aria-label={`JARVIS ${effectiveState}`}>
               <CoreArtwork state={effectiveState} level={0} />
             </div>

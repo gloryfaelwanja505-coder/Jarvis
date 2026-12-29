@@ -9,13 +9,14 @@ from typing import Any
 import httpx
 from openai import AsyncOpenAI
 
+from app.ai.claude import ClaudeProvider
 from app.ai.gemini import GeminiProvider
 from app.ai.ollama_client import OllamaClient, OllamaUnavailable
 from app.config import AI_PROVIDER_MODEL_FIELDS, Settings
 
 logger = logging.getLogger(__name__)
 AI_PROVIDERS = tuple(AI_PROVIDER_MODEL_FIELDS)
-_FALLBACK_ORDER = ("ollama", "openai", "deepseek", "gemini", "groq")
+_FALLBACK_ORDER = ("ollama", "openai", "deepseek", "gemini", "groq", "claude")
 PROVIDER_CHECK_TIMEOUT = 5.0
 HEALTH_CACHE_SECONDS = 30.0
 
@@ -42,6 +43,7 @@ class AIRouter:
         self.ollama = ollama or OllamaClient(settings)
         self.usage: dict[str, Usage] = {name: Usage() for name in AI_PROVIDERS}
         self.last_provider: str | None = None
+        self.claude = ClaudeProvider(settings)
         self.gemini = GeminiProvider(settings)
         self._health_cache: dict[str, tuple[float, dict[str, object]]] = {}
 
@@ -56,6 +58,7 @@ class AIRouter:
             "deepseek": self.settings.deepseek_api_key,
             "gemini": self.settings.gemini_api_key,
             "groq": self.settings.groq_api_key,
+            "claude": self.settings.claude_api_key,
         }.get(provider)
         return key is not None and bool(key.get_secret_value().strip())
 
@@ -119,6 +122,8 @@ class AIRouter:
                 return await self.ollama.list_models()
             if provider == "gemini":
                 return await self.gemini.list_models(PROVIDER_CHECK_TIMEOUT)
+            if provider == "claude":
+                return await self.claude.list_models(PROVIDER_CHECK_TIMEOUT)
             client = self._openai_client(provider, PROVIDER_CHECK_TIMEOUT)
             async with client:
                 response = await client.models.list()
@@ -133,16 +138,23 @@ class AIRouter:
             raise
         except Exception as exc:
             logger.info("%s model check failed (%s)", provider, type(exc).__name__)
+            status = getattr(exc, "status_code", None)
+            if status is None:
+                status = getattr(exc, "status", None)
+            if status is None and isinstance(exc, httpx.HTTPStatusError):
+                status = exc.response.status_code
             raise ProviderError(
                 provider,
-                f"{provider.title()} could not verify model availability.",
+                self._status_error(provider, status)
+                or f"{provider.title()} could not verify model availability.",
             ) from exc
 
-    async def health(self, provider: str) -> dict[str, object]:
+    async def health(self, provider: str, *, force: bool = False) -> dict[str, object]:
         model = self.model(provider)
         cached = self._health_cache.get(provider)
         if (
-            cached is not None
+            not force
+            and cached is not None
             and cached[1]["model"] == model
             and monotonic() - cached[0] < HEALTH_CACHE_SECONDS
         ):
@@ -181,6 +193,9 @@ class AIRouter:
                 }
         self._health_cache[provider] = (monotonic(), result)
         return dict(result)
+
+    async def test_provider(self, provider: str) -> dict[str, object]:
+        return await self.health(provider, force=True)
 
     @staticmethod
     def _model_available(provider: str, model: str, models: list[str]) -> bool:
@@ -275,6 +290,8 @@ class AIRouter:
                             usage = getattr(response, "usage", None)
                         elif candidate == "gemini":
                             content, usage = await self._gemini_generate(messages, instruction)
+                        elif candidate == "claude":
+                            content, usage = await self.claude.generate(messages, instruction)
                         else:
                             content, usage = await self._ollama_generate(
                                 messages, instruction, False
@@ -384,6 +401,18 @@ class AIRouter:
                                     yield text, self.model(candidate)
                         finally:
                             await events.aclose()
+                    elif candidate == "claude":
+                        events = self.claude.stream_events(messages, instruction)
+                        try:
+                            async for text, chunk_usage in events:
+                                usage = chunk_usage or usage
+                                if text:
+                                    candidate_emitted = True
+                                    emitted = True
+                                    self.last_provider = candidate
+                                    yield text, self.model(candidate)
+                        finally:
+                            await events.aclose()
                     else:
                         stream_events = await self._ollama_generate(
                             messages, instruction, True
@@ -467,17 +496,28 @@ class AIRouter:
         if isinstance(exc, ProviderError):
             return str(exc)
         status = getattr(exc, "status_code", None)
-        if status in {401, 403}:
-            return "The selected AI provider rejected the API credentials."
-        if status == 429:
-            return "The selected AI provider is rate-limited or out of quota."
-        if status == 402:
-            return f"{provider.title()} rejected the request because the account balance is insufficient."
+        if status is None:
+            status = getattr(exc, "status", None)
+        if status is None and isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+        status_message = self._status_error(provider, status)
+        if status_message:
+            return status_message
         if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
             return "The selected AI provider timed out."
         if isinstance(exc, OllamaUnavailable):
             return "Ollama could not complete the request."
         return "No configured AI provider could complete the request."
+
+    @staticmethod
+    def _status_error(provider: str, status: int | None) -> str | None:
+        if status in {401, 403}:
+            return f"{provider.title()} rejected the API credentials."
+        if status == 429:
+            return f"{provider.title()} is rate-limited or out of quota."
+        if status == 402:
+            return f"{provider.title()} rejected the request because the account balance is insufficient."
+        return None
 
     async def status(self) -> dict[str, object]:
         active_providers = [

@@ -25,6 +25,7 @@ const providerStatus = {
     { provider: "gemini", state: "disabled", configured: false, available: false, model: "gemini-3.8-flash", models: [] },
     { provider: "groq", state: "disabled", configured: false, available: false, model: "llama-3.3-70b-versatile", models: [] },
     { provider: "deepseek", state: "disabled", configured: false, available: false, model: "deepseek-chat", models: [] },
+    { provider: "claude", state: "disabled", configured: false, available: false, model: "claude-sonnet-5-6", models: [] },
     { provider: "ollama", state: "connected", configured: true, available: true, model: "llama3.2:1b", models: ["llama3.2:1b", "qwen2.5:1.5b"] },
   ],
   usage: {},
@@ -39,6 +40,17 @@ function installFetch({ health = healthyStatus, voice = voiceReady, history = []
     if (url === "/api/system/metrics") return { ok: true, json: async () => ({ cpu_percent: 24, memory_percent: 62, memory_used: 620, memory_total: 1000 }) };
     if (url === "/api/ai/status") return { ok: true, json: async () => ({ available: health.ai_available, provider: health.ai_provider, model: health.model, models }) };
     if (url === "/api/ai/providers") return { ok: true, json: async () => providers };
+    if (url === "/api/ai/providers/claude/test") return {
+      ok: true,
+      json: async () => ({
+        provider: "claude",
+        state: "connected",
+        configured: true,
+        available: true,
+        model: "claude-sonnet-5-6",
+        models: ["claude-sonnet-5-6"],
+      }),
+    };
     if (url === "/api/voice/status") return { ok: true, json: async () => voice };
     if (url === "/api/conversations") return { ok: true, json: async () => history };
     if (url === "/api/memory" || url === "/api/actions") return { ok: true, json: async () => [] };
@@ -129,8 +141,11 @@ describe("JARVIS voice-first home", () => {
         providers: [
           { provider: "openai", state: "unavailable", configured: true, available: false, model: "gpt-4.1-mini", models: [] },
           { provider: "gemini", state: "not_configured", configured: false, available: false, model: "gemini-3.8-flash", models: [] },
+          { provider: "claude", state: "connected", configured: true, available: true, model: "claude-sonnet-5-6", models: ["claude-sonnet-5-6"] },
           providerStatus.providers.at(-1),
         ],
+        local_only: false,
+        default_provider: "openai",
       },
     });
     render(<App />);
@@ -140,7 +155,35 @@ describe("JARVIS voice-first home", () => {
     expect(await within(providerSettings).findByText("Connection verified")).toBeInTheDocument();
     expect(within(providerSettings).getByText("Configured · unavailable")).toBeInTheDocument();
     expect(within(providerSettings).getByText("Not configured")).toBeInTheDocument();
-    expect(screen.queryByText("Claude")).not.toBeInTheDocument();
+    expect(within(providerSettings).getByRole("option", { name: "Claude" })).toBeInTheDocument();
+    expect(within(providerSettings).queryByText(/ollama/i)).not.toBeInTheDocument();
+  });
+
+  it("tests a cloud provider and displays the returned connection state", async () => {
+    const fetchMock = installFetch({
+      providers: {
+        ...providerStatus,
+        default_provider: "openai",
+        local_only: false,
+        providers: [
+          { provider: "openai", state: "connected", configured: true, available: true, model: "gpt-4.1-mini", models: ["gpt-4.1-mini"] },
+          { provider: "claude", state: "unavailable", configured: true, available: false, model: "claude-sonnet-5-6", models: [] },
+          providerStatus.providers.at(-1),
+        ],
+      },
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const providerSettings = screen.getByRole("heading", { name: "Provider settings" }).closest("section");
+    const claudeRow = within(providerSettings).getByText(/claude · claude-sonnet-5-6/i).closest(".workspace-metric");
+
+    fireEvent.click(within(claudeRow).getByRole("button", { name: "Test" }));
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/ai/providers/claude/test",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(await within(claudeRow).findByText("Connection verified")).toBeInTheDocument();
   });
 
   it("opens actual saved conversation history from the Recent card", async () => {

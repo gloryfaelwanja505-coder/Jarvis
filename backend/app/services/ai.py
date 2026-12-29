@@ -20,6 +20,7 @@ def configured_model(settings: Settings) -> str:
         "deepseek": "deepseek_model",
         "gemini": "gemini_model",
         "groq": "groq_model",
+        "claude": "claude_model",
         "ollama": "ollama_model",
     }.get(provider, "ollama_model")
     return getattr(settings, model_field)

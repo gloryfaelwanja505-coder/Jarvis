@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import {
   Activity,
   ArrowDown,
@@ -42,6 +43,7 @@ import {
   approveActionDraft,
   chooseAIModel,
   createActionDraft,
+  deleteConversation,
   deleteMemory,
   fetchAIStatus,
   fetchAIProviders,
@@ -52,6 +54,8 @@ import {
   fetchConversations,
   fetchHealth,
   fetchAuthSession,
+  fetchPasskeyAuthenticateOptions,
+  fetchPasskeyRegisterOptions,
   fetchMemories,
   fetchSystemMetrics,
   fetchVoiceStatus,
@@ -61,6 +65,8 @@ import {
   signOut,
   streamChat,
   synthesizeSpeech,
+  verifyPasskeyAuthentication,
+  verifyPasskeyRegistration,
 } from "./services/api.js";
 import CallingDashboard from "./CallingDashboard.jsx";
 import VoiceCapture from "./VoiceCapture.jsx";
@@ -93,7 +99,7 @@ function createTaskId() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-function SignInScreen({ configured, unavailable, onSignIn }) {
+function SignInScreen({ configured, unavailable, passkeyAvailable, onSignIn, onPasskeySignIn }) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
@@ -113,12 +119,24 @@ function SignInScreen({ configured, unavailable, onSignIn }) {
     }
   };
 
+  const submitPasskey = async () => {
+    setError("");
+    setBusy(true);
+    try {
+      await onPasskeySignIn();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <main className="auth-screen">
       <form className="auth-card" onSubmit={submit}>
         <span className="auth-eyebrow">LOCAL ASSISTANT</span>
         <h1>Sign in to JARVIS</h1>
-        <p>Your private conversations and settings require your local password.</p>
+        <p>Use your enrolled Face, fingerprint, or device passkey. Password remains available as backup.</p>
         {!configured && (
           <p className="auth-warning" role="status">
             Set <code>JARVIS_AUTH_PASSWORD</code> to a unique password of at least 12 characters in <code>backend/.env</code>, then restart JARVIS.
@@ -126,6 +144,15 @@ function SignInScreen({ configured, unavailable, onSignIn }) {
         )}
         {unavailable && <p className="auth-warning" role="alert">The local service could not verify your session. Check that the backend is running and try again.</p>}
         {error && <p className="auth-error" role="alert">{error}</p>}
+        <button
+          type="button"
+          className="auth-passkey-button"
+          disabled={!configured || unavailable || busy || !passkeyAvailable}
+          onClick={() => void submitPasskey()}
+        >
+          {busy ? "Verifying…" : passkeyAvailable ? "Sign in with Face or device" : "Face or device sign-in not set up"}
+        </button>
+        {passkeyAvailable && <div className="auth-divider"><span>or use backup password</span></div>}
         <label htmlFor="jarvis-password">Password</label>
         <div className="auth-password-field">
           <input
@@ -156,9 +183,11 @@ function SignInScreen({ configured, unavailable, onSignIn }) {
 
 export default function App() {
   const [authState, setAuthState] = useState("checking");
+  const [passkeyAvailable, setPasskeyAvailable] = useState(false);
   const [health, setHealth] = useState(null);
   const [aiStatus, setAIStatus] = useState(null);
   const [providerCatalog, setProviderCatalog] = useState(null);
+  const [testingProvider, setTestingProvider] = useState(null);
   const [voiceStatus, setVoiceStatus] = useState(null);
   const [systemMetrics, setSystemMetrics] = useState(null);
   const [memories, setMemories] = useState([]);
@@ -203,8 +232,11 @@ export default function App() {
   useEffect(() => {
     let active = true;
     fetchAuthSession()
-      .then(({ configured, authenticated }) => {
-        if (active) setAuthState(authenticated ? "authenticated" : configured ? "signed-out" : "unconfigured");
+      .then(({ configured, authenticated, passkey_available }) => {
+        if (active) {
+          setPasskeyAvailable(Boolean(passkey_available));
+          setAuthState(authenticated ? "authenticated" : configured ? "signed-out" : "unconfigured");
+        }
       })
       .catch(() => {
         if (active) setAuthState("unavailable");
@@ -332,6 +364,21 @@ export default function App() {
     setAuthState("authenticated");
   };
 
+  const handlePasskeySignIn = async () => {
+    const { challenge_id, options } = await fetchPasskeyAuthenticateOptions();
+    const credential = await startAuthentication({ optionsJSON: options });
+    await verifyPasskeyAuthentication(challenge_id, credential);
+    setAuthState("authenticated");
+  };
+
+  const enrollPasskey = async () => {
+    const { challenge_id, options } = await fetchPasskeyRegisterOptions();
+    const credential = await startRegistration({ optionsJSON: options });
+    await verifyPasskeyRegistration(challenge_id, credential);
+    setPasskeyAvailable(true);
+    setNotice("Face or device passkey enrolled.");
+  };
+
   const handleSignOut = async () => {
     try {
       await signOut();
@@ -373,6 +420,20 @@ export default function App() {
       // The active conversation still works when local storage is unavailable.
     }
     inputRef.current?.focus();
+  };
+
+  const removeConversation = async (id) => {
+    if (!window.confirm("Delete this conversation and its saved messages?")) return;
+    try {
+      await deleteConversation(id);
+      setHistory((current) => current.filter((conversation) => conversation.id !== id));
+      if (conversationId === id) {
+        newConversation();
+      }
+      setNotice("Conversation deleted.");
+    } catch (requestError) {
+      setError(requestError.message);
+    }
   };
 
   const openConversation = async (id) => {
@@ -558,6 +619,7 @@ export default function App() {
   };
 
   const testProvider = async (provider) => {
+    setTestingProvider(provider);
     try {
       const result = await testAIProvider(provider);
       setProviderCatalog((current) => current && ({
@@ -569,6 +631,8 @@ export default function App() {
       setError("");
     } catch (requestError) {
       setError(requestError.message);
+    } finally {
+      setTestingProvider(null);
     }
   };
 
@@ -709,11 +773,14 @@ export default function App() {
     { group: "MAIN", items: [["Home", Home], ["Chat", MessageSquareText], ["WhatsApp", MessagesSquare], ["Quick Actions", Command], ["AI Tools", Sparkles], ["Applications", Workflow], ["Tools & Utilities", Search], ["Settings", Settings2], ["Help & Support", CircleHelp], ["Exit", Activity]] },
   ];
 
-  const providerRows = (providerCatalog?.providers || []).map((provider) => ({
+  const cloudProviders = (providerCatalog?.providers || []).filter(
+    (provider) => provider.provider !== "ollama",
+  );
+  const providerRows = cloudProviders.map((provider) => ({
     name: {
       openai: "OpenAI",
       gemini: "Gemini",
-      ollama: "Ollama",
+      claude: "Claude",
       deepseek: "DeepSeek",
       groq: "Groq",
     }[provider.provider] || provider.provider,
@@ -726,9 +793,9 @@ export default function App() {
           ? "Configured · unavailable"
           : "Not configured",
   }));
-  const activeProvider = providerCatalog?.providers?.find(
+  const activeProvider = cloudProviders.find(
     (provider) => provider.provider === providerCatalog?.default_provider,
-  ) || providerCatalog?.providers?.find((provider) => provider.provider === aiStatus?.provider);
+  ) || cloudProviders.find((provider) => provider.provider === aiStatus?.provider);
 
   const isConversationPage = activePage === "Home" || activePage === "Conversations" || activePage === "Conversation History";
   const isChatPage = activePage === "Conversations" || activePage === "Conversation History";
@@ -768,7 +835,9 @@ export default function App() {
       <SignInScreen
         configured={authState !== "unconfigured" && authState !== "unavailable"}
         unavailable={authState === "unavailable"}
+        passkeyAvailable={passkeyAvailable}
         onSignIn={handleSignIn}
+        onPasskeySignIn={handlePasskeySignIn}
       />
     );
   }
@@ -811,6 +880,8 @@ export default function App() {
         providerCatalog={providerCatalog}
         onSelectProvider={selectProvider}
         onTestProvider={testProvider}
+        testingProvider={testingProvider}
+        onEnrollPasskey={() => void enrollPasskey().catch((requestError) => setError(requestError.message))}
         onBackgroundState={(listening) => setVoiceStatus((current) => ({ ...(current || {}), wake_word_listening: listening, microphone_active: listening }))}
         onSendMessage={(text) => {
           setActivePage("Conversations");
@@ -973,6 +1044,8 @@ export default function App() {
                   ? <>Chat uses Ollama{available ? " on your configured model" : ", which is currently unavailable"}. When Ollama runs on this device, chat stays local. Conversation history is saved by your backend.</>
                   : health?.ai_provider === "openai"
                     ? <>Chat uses OpenAI. Configure <code>OPENAI_API_KEY</code> in <code>backend/.env</code>; conversation history is saved by your backend.</>
+                    : health?.ai_provider === "claude"
+                      ? <>Chat uses Claude. Configure <code>ANTHROPIC_API_KEY</code> in <code>backend/.env</code>; conversation history is saved by your backend.</>
                     : <>Provider details are unavailable until the local backend responds. Conversation history is saved by your backend.</>}
                 {" "}Phase 1 has no computer-control permissions.
               </p>
@@ -1030,16 +1103,29 @@ export default function App() {
               </div>
               <div className="chat-history-list">
                 {history.length ? history.map((conversation) => (
-                  <button
-                    type="button"
+                  <div
                     key={conversation.id}
                     className={`chat-history-item ${conversation.id === conversationId ? "active" : ""}`}
-                    onClick={() => void openConversation(conversation.id)}
-                    title={conversation.title || "Untitled conversation"}
                   >
-                    <MessageSquareText size={14} />
-                    <span>{conversation.title || "Untitled conversation"}</span>
-                  </button>
+                    <button
+                      type="button"
+                      className={`chat-history-open ${conversation.id === conversationId ? "active" : ""}`}
+                      onClick={() => void openConversation(conversation.id)}
+                      title={conversation.title || "Untitled conversation"}
+                    >
+                      <MessageSquareText size={14} />
+                      <span>{conversation.title || "Untitled conversation"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-history-delete"
+                      aria-label={`Delete ${conversation.title || "conversation"}`}
+                      onClick={() => void removeConversation(conversation.id)}
+                      title="Delete conversation"
+                    >
+                      ×
+                    </button>
+                  </div>
                 )) : <p className="chat-history-empty">Your saved chats will appear here.</p>}
               </div>
             </aside>
@@ -1365,16 +1451,19 @@ export default function App() {
                   </div>
                   <select
                     aria-label="Default AI provider"
-                    value={providerCatalog?.default_provider || "ollama"}
+                    value={providerCatalog?.default_provider === "ollama" ? "" : providerCatalog?.default_provider || ""}
                     onChange={(event) => void selectProvider(event.target.value)}
                   >
+                    <option value="" disabled>Select a cloud provider</option>
                     <option value="auto" disabled={providerCatalog?.local_only}>Auto</option>
                     <option value="openai" disabled={providerCatalog?.local_only}>OpenAI</option>
                     <option value="gemini" disabled={providerCatalog?.local_only}>Gemini</option>
-                    <option value="ollama">Ollama</option>
+                    <option value="claude" disabled={providerCatalog?.local_only}>Claude</option>
+                    <option value="deepseek" disabled={providerCatalog?.local_only}>DeepSeek</option>
+                    <option value="groq" disabled={providerCatalog?.local_only}>Groq</option>
                   </select>
                 </div>
-                {(providerCatalog?.providers || []).map((provider) => (
+                {cloudProviders.map((provider) => (
                   <div className="provider-row" key={provider.provider}>
                     <div>
                       <strong>{provider.provider}</strong>
@@ -1387,21 +1476,15 @@ export default function App() {
                               ? "Configured · unavailable"
                               : "Not configured"}
                       </span>
+                      {provider.error && <small className="workspace-note">{provider.error}</small>}
                     </div>
                     <button
                       type="button"
                       className="secondary-action"
-                      disabled={providerCatalog?.local_only && provider.provider !== "ollama"}
-                      onClick={() => void testAIProvider(provider.provider)
-                        .then((result) => setProviderCatalog((current) => ({
-                          ...current,
-                          providers: (current.providers || []).map((item) =>
-                            item.provider === provider.provider ? result : item,
-                          ),
-                        })))
-                        .catch((requestError) => setError(requestError.message))}
+                      disabled={Boolean(testingProvider) || providerCatalog?.local_only}
+                      onClick={() => void testProvider(provider.provider)}
                     >
-                      Test
+                      {testingProvider === provider.provider ? "Testing…" : "Test"}
                     </button>
                   </div>
                 ))}

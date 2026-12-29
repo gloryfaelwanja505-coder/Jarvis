@@ -383,6 +383,37 @@ def list_conversations(db: Session = Depends(get_db)) -> list[Conversation]:
     ).all()
 
 
+@router.delete("/conversations/{conversation_id}", status_code=204)
+def delete_conversation(conversation_id: str, db: Session = Depends(get_db)) -> None:
+    try:
+        UUID(conversation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid conversation_id.") from exc
+    conversation = db.get(Conversation, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    task_ids = db.scalars(
+        select(AssistantTask.id).where(AssistantTask.conversation_id == conversation_id)
+    ).all()
+    if task_ids:
+        db.execute(
+            AssistantTaskCheckpoint.__table__.delete().where(
+                AssistantTaskCheckpoint.task_id.in_(task_ids)
+            )
+        )
+        db.execute(
+            AssistantTask.__table__.delete().where(
+                AssistantTask.id.in_(task_ids)
+            )
+        )
+    db.execute(
+        Message.__table__.delete().where(Message.conversation_id == conversation_id)
+    )
+    db.delete(conversation)
+    db.commit()
+
+
 @router.get("/conversations/{conversation_id}", response_model=ConversationResponse)
 def get_conversation(
     conversation_id: str,

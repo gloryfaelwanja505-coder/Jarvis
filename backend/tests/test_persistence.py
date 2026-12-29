@@ -62,6 +62,26 @@ def test_unfinished_chat_task_is_marked_interrupted_after_restart(client) -> Non
             assert recovered.stage == "interrupted"
 
 
+def test_delete_conversation_removes_messages_tasks_and_checkpoints(client) -> None:
+    from app.models import AssistantTask, AssistantTaskCheckpoint, Conversation, Message
+
+    client.app.state.ai_manager.generate_with_instruction = AsyncMock(
+        return_value=("Delete me.", "gpt-4.1-mini")
+    )
+    created = client.post("/api/chat", json={"message": "Create this conversation."}).json()
+    conversation_id = created["conversation_id"]
+
+    deleted = client.delete(f"/api/conversations/{conversation_id}")
+
+    assert deleted.status_code == 204
+    assert client.get(f"/api/conversations/{conversation_id}").status_code == 404
+    with client.app.state.session_factory() as db:
+        assert db.get(Conversation, conversation_id) is None
+        assert db.query(Message).filter_by(conversation_id=conversation_id).count() == 0
+        assert db.query(AssistantTask).filter_by(conversation_id=conversation_id).count() == 0
+        assert db.query(AssistantTaskCheckpoint).count() == 0
+
+
 def test_unfinished_call_attempt_is_marked_failed_after_restart(client) -> None:
     from app.models import CallAttempt, CallSession
 

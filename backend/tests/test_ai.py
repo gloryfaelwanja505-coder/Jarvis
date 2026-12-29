@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import httpx
 
 from app.ai.ai_manager import AIManager
+from app.ai.gemini import GeminiError
 from app.ai.router import AIRouter, ProviderError
 from app.config import Settings
 from app.services import ai
@@ -276,6 +277,133 @@ def test_gemini_connectivity_and_generation_use_shared_router(monkeypatch) -> No
     assert health["available"] is True
     assert reply == ("Gemini reply.", "gemini-3.8-flash")
     assert router.usage["gemini"].prompt_tokens == 11
+
+
+def test_claude_connectivity_and_generation_use_messages_api(monkeypatch) -> None:
+    requests = install_transport(
+        monkeypatch,
+        lambda request: httpx.Response(
+            200,
+            json=(
+                {
+                    "data": [{"id": "claude-sonnet-5-6"}],
+                    "has_more": False,
+                }
+                if request.method == "GET"
+                else {
+                    "content": [{"type": "text", "text": "Claude reply."}],
+                    "usage": {"input_tokens": 12, "output_tokens": 5},
+                }
+            ),
+        ),
+    )
+    router = AIRouter(
+        Settings(
+            _env_file=None,
+            local_only=False,
+            default_ai_provider="claude",
+            claude_api_key="test-claude-key",
+        )
+    )
+
+    async def verify():
+        health = await router.health("claude")
+        reply = await router.generate(
+            [{"role": "user", "content": "Hi"}],
+            "JARVIS instructions",
+        )
+        return health, reply
+
+    health, reply = asyncio.run(verify())
+
+    request_body = json.loads(requests[1].content)
+    assert health["available"] is True
+    assert "test-claude-key" not in json.dumps(health)
+    assert reply == ("Claude reply.", "claude-sonnet-5-6")
+    assert requests[0].url.path == "/v1/models"
+    assert requests[0].headers["x-api-key"] == "test-claude-key"
+    assert request_body["system"] == "JARVIS instructions"
+    assert request_body["messages"] == [{"role": "user", "content": "Hi"}]
+    assert router.usage["claude"].prompt_tokens == 12
+    assert router.usage["claude"].completion_tokens == 5
+
+
+def test_claude_stream_yields_text_and_records_usage(monkeypatch) -> None:
+    body = (
+        b'event: message_start\n'
+        b'data: {"type":"message_start","message":{"usage":{"input_tokens":9,"output_tokens":0}}}\n\n'
+        b'event: content_block_delta\n'
+        b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude "}}\n\n'
+        b'event: content_block_delta\n'
+        b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"stream."}}\n\n'
+        b'event: message_delta\n'
+        b'data: {"type":"message_delta","usage":{"output_tokens":4}}\n\n'
+        b'event: message_stop\n'
+        b'data: {"type":"message_stop"}\n\n'
+    )
+    requests = install_transport(monkeypatch, lambda _: httpx.Response(200, content=body))
+    router = AIRouter(
+        Settings(
+            _env_file=None,
+            local_only=False,
+            default_ai_provider="claude",
+            claude_api_key="test-claude-key",
+        )
+    )
+
+    async def collect() -> list[str]:
+        return [
+            part
+            async for part, _ in router.stream(
+                [{"role": "user", "content": "Hi"}],
+                "JARVIS instructions",
+            )
+        ]
+
+    assert asyncio.run(collect()) == ["Claude ", "stream."]
+    assert json.loads(requests[0].content)["stream"] is True
+    assert router.usage["claude"].requests == 1
+    assert router.usage["claude"].prompt_tokens == 9
+    assert router.usage["claude"].completion_tokens == 4
+
+
+def test_provider_test_forces_a_fresh_model_check() -> None:
+    router = AIRouter(
+        Settings(
+            _env_file=None,
+            local_only=False,
+            default_ai_provider="claude",
+            claude_api_key="test-claude-key",
+        )
+    )
+    router.models = AsyncMock(return_value=["claude-sonnet-5-6"])
+
+    async def verify():
+        await router.health("claude")
+        return await router.test_provider("claude")
+
+    result = asyncio.run(verify())
+
+    assert result["available"] is True
+    assert router.models.await_count == 2
+
+
+def test_provider_test_reports_gemini_authentication_failure() -> None:
+    router = AIRouter(
+        Settings(
+            _env_file=None,
+            local_only=False,
+            gemini_api_key="test-gemini-key",
+        )
+    )
+    router.gemini.list_models = AsyncMock(
+        side_effect=GeminiError("Gemini authentication failed.", status=401)
+    )
+
+    result = asyncio.run(router.test_provider("gemini"))
+
+    assert result["state"] == "unavailable"
+    assert result["error"] == "Gemini rejected the API credentials."
 
 
 def test_openai_stream_records_usage_and_closes_on_cancellation(monkeypatch) -> None:

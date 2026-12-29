@@ -2,15 +2,34 @@ import hashlib
 import hmac
 import secrets
 import time
+import base64
+import json
 from collections import defaultdict, deque
 from threading import Lock
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 from starlette.requests import HTTPConnection
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from webauthn import (
+    generate_authentication_options,
+    generate_registration_options,
+    verify_authentication_response,
+    verify_registration_response,
+)
+from webauthn.helpers import options_to_json_dict
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria,
+    PublicKeyCredentialDescriptor,
+    ResidentKeyRequirement,
+    UserVerificationRequirement,
+)
 
 from app.config import Settings
+from app.api.dependencies import get_db
+from app.models.passkey import PasskeyCredential
 
 router = APIRouter()
 SESSION_COOKIE = "jarvis_session"
@@ -21,6 +40,10 @@ LOGIN_ATTEMPT_LIMIT = 5
 
 class LoginRequest(BaseModel):
     password: SecretStr = Field(min_length=12, max_length=256)
+
+
+class PasskeyCredentialRequest(BaseModel):
+    credential: dict
 
 
 class LoginRateLimiter:
@@ -126,11 +149,190 @@ def trusted_websocket_origin(request: HTTPConnection) -> bool:
 
 
 @router.get("/auth/session")
-def get_session(request: Request) -> dict[str, bool]:
+def get_session(request: Request, db: Session = Depends(get_db)) -> dict[str, bool]:
     return {
         "configured": request.app.state.settings.auth_configured,
         "authenticated": has_authenticated_session(request),
+        "passkey_available": db.query(PasskeyCredential).first() is not None,
     }
+
+
+def _base64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _base64url_decode(value: str) -> bytes:
+    padding = "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value + padding)
+
+
+def _request_origin(request: Request) -> str:
+    origin = request.headers.get("origin")
+    if origin:
+        return origin
+    return f"{request.url.scheme}://{request.url.netloc}"
+
+
+@router.post("/auth/passkey/register/options")
+def passkey_register_options(request: Request, db: Session = Depends(get_db)) -> dict:
+    challenge = secrets.token_bytes(32)
+    challenge_id = secrets.token_urlsafe(24)
+    request.app.state.passkey_challenges[challenge_id] = {
+        "challenge": challenge,
+        "kind": "registration",
+    }
+    credentials = db.scalars(select(PasskeyCredential)).all()
+    exclude = [
+        PublicKeyCredentialDescriptor(
+            id=_base64url_decode(item.credential_id),
+            type="public-key",
+        )
+        for item in credentials
+    ]
+    options = generate_registration_options(
+        rp_id=request.url.hostname or "localhost",
+        rp_name="JARVIS",
+        user_id=b"jarvis-admin",
+        user_name="jarvis-admin",
+        user_display_name="JARVIS Administrator",
+        challenge=challenge,
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            resident_key=ResidentKeyRequirement.REQUIRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        ),
+        exclude_credentials=exclude,
+    )
+    return {
+        "challenge_id": challenge_id,
+        "options": options_to_json_dict(options),
+    }
+
+
+@router.post("/auth/passkey/register/verify")
+def passkey_register_verify(
+    payload: PasskeyCredentialRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    challenge_id = str(payload.credential.pop("challenge_id", ""))
+    challenge_entry = request.app.state.passkey_challenges.pop(challenge_id, None)
+    if not challenge_entry or challenge_entry.get("kind") != "registration":
+        raise HTTPException(status_code=400, detail="The passkey setup session expired.")
+    try:
+        verified = verify_registration_response(
+            credential=payload.credential,
+            expected_challenge=challenge_entry["challenge"],
+            expected_rp_id=request.url.hostname or "localhost",
+            expected_origin=_request_origin(request),
+            require_user_presence=True,
+            require_user_verification=True,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=401,
+            detail="Face or device verification could not be completed.",
+        ) from exc
+
+    credential_id = _base64url(verified.credential_id)
+    existing = db.get(PasskeyCredential, credential_id)
+    if existing is None:
+        db.add(
+            PasskeyCredential(
+                credential_id=credential_id,
+                public_key=verified.credential_public_key,
+                sign_count=verified.sign_count,
+                aaguid=str(verified.aaguid) if getattr(verified, "aaguid", None) else None,
+                transports=json.dumps(payload.credential.get("response", {}).get("transports", [])),
+            )
+        )
+    else:
+        existing.public_key = verified.credential_public_key
+        existing.sign_count = verified.sign_count
+    db.commit()
+    return {"registered": True}
+
+
+@router.post("/auth/passkey/authenticate/options")
+def passkey_authenticate_options(request: Request, db: Session = Depends(get_db)) -> dict:
+    credentials = db.scalars(select(PasskeyCredential)).all()
+    if not credentials:
+        raise HTTPException(status_code=404, detail="No face or device passkey is enrolled.")
+    challenge = secrets.token_bytes(32)
+    challenge_id = secrets.token_urlsafe(24)
+    request.app.state.passkey_challenges[challenge_id] = {
+        "challenge": challenge,
+        "kind": "authentication",
+    }
+    allow = [
+        PublicKeyCredentialDescriptor(
+            id=_base64url_decode(item.credential_id),
+            type="public-key",
+        )
+        for item in credentials
+    ]
+    options = generate_authentication_options(
+        rp_id=request.url.hostname or "localhost",
+        challenge=challenge,
+        allow_credentials=allow,
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    return {
+        "challenge_id": challenge_id,
+        "options": options_to_json_dict(options),
+    }
+
+
+@router.post("/auth/passkey/authenticate/verify")
+def passkey_authenticate_verify(
+    payload: PasskeyCredentialRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    challenge_id = str(payload.credential.pop("challenge_id", ""))
+    challenge_entry = request.app.state.passkey_challenges.pop(challenge_id, None)
+    if not challenge_entry or challenge_entry.get("kind") != "authentication":
+        raise HTTPException(status_code=400, detail="The passkey challenge expired.")
+
+    credential_id = str(payload.credential.get("id", ""))
+    stored = db.get(PasskeyCredential, credential_id)
+    if stored is None:
+        raise HTTPException(status_code=401, detail="This passkey is not enrolled on JARVIS.")
+
+    limiter: LoginRateLimiter = request.app.state.login_rate_limiter
+    identity = request.client.host if request.client else "unknown"
+    if not limiter.allow(identity):
+        raise HTTPException(status_code=429, detail="Too many login attempts. Try again later.")
+    try:
+        verified = verify_authentication_response(
+            credential=payload.credential,
+            expected_challenge=challenge_entry["challenge"],
+            expected_rp_id=request.url.hostname or "localhost",
+            expected_origin=_request_origin(request),
+            credential_public_key=stored.public_key,
+            credential_current_sign_count=stored.sign_count,
+            require_user_verification=True,
+        )
+    except Exception as exc:
+        limiter.record_failure(identity)
+        raise HTTPException(
+            status_code=401,
+            detail="Face or device verification could not be completed.",
+        ) from exc
+
+    stored.sign_count = verified.new_sign_count
+    db.commit()
+    limiter.clear(identity)
+    response.set_cookie(
+        SESSION_COOKIE,
+        issue_session(request),
+        max_age=SESSION_SECONDS,
+        httponly=True,
+        secure=request.app.state.settings.require_https,
+        samesite="strict",
+        path="/",
+    )
+    return {"authenticated": True}
 
 
 @router.post("/auth/login")

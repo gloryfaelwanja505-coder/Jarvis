@@ -1,25 +1,23 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
-
 :root {
-  --page-ground: #060b08;
-  --accent-green: #3ddc97;
-  --accent-thinking: #4fd8e8;
-  --warning-amber: #f2b84b;
-  --danger-red: #ff6b6b;
-  --card-surface: rgba(13, 23, 18, 0.85);
-  --solid-surface: #0d1712;
-  --border-default: #1c2e24;
-  --border-strong: #2a5a42;
-  --border-pill: #1f3a2c;
-  --rail-divider: #14241b;
-  --rail-background: #070d0a;
-  --text-primary: #e8f3ec;
-  --text-secondary: #b4c9bc;
-  --text-muted: #9bb3a5;
-  --text-chip: #d4e6db;
-  --text-pill: #c4d8cb;
-  --progress-track: #16261d;
-  --core-disc: #07110b;
+  --page-ground: #050907;
+  --accent-green: #55eba7;
+  --accent-thinking: #73d9ff;
+  --warning-amber: #f4bd66;
+  --danger-red: #ff7d72;
+  --card-surface: rgba(13, 24, 18, 0.76);
+  --solid-surface: rgba(12, 24, 17, 0.92);
+  --border-default: rgba(139, 190, 160, 0.13);
+  --border-strong: rgba(85, 235, 167, 0.38);
+  --border-pill: rgba(139, 190, 160, 0.18);
+  --rail-divider: rgba(139, 190, 160, 0.1);
+  --rail-background: rgba(5, 10, 7, 0.86);
+  --text-primary: #f0f7f2;
+  --text-secondary: #b6cbbd;
+  --text-muted: #88a092;
+  --text-chip: #d7e8dc;
+  --text-pill: #cbe1d3;
+  --progress-track: rgba(121, 169, 142, 0.12);
+  --core-disc: #08130d;
   --bg-image: url("/whatsapp-bg.jpg");
   --rail-width: 72px;
   --topbar-height: 72px;
@@ -32,7 +30,11 @@ html, body, #root {
   height: 100dvh;
   margin: 0;
   overflow: hidden;
-  background: var(--page-ground);
+  background-color: var(--page-ground);
+  background-image: url("/whatsapp-bg.jpg");
+  background-position: center;
+  background-size: cover;
+  background-attachment: fixed;
 }
 
 button, input {
@@ -66,11 +68,23 @@ button:focus-visible, input:focus-visible {
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse at 50% 48%, rgba(16, 64, 44, 0.75), transparent 45%),
-    linear-gradient(rgba(6, 11, 8, 0.84), rgba(6, 11, 8, 0.84)),
-    var(--bg-image);
-  background-size: cover;
-  background-position: center;
+    radial-gradient(circle at 50% 43%, rgba(55, 183, 126, 0.12), transparent 23%),
+    radial-gradient(circle at 78% 12%, rgba(94, 167, 137, 0.05), transparent 25%),
+    linear-gradient(145deg, rgba(5, 9, 7, 0.44), rgba(7, 15, 10, 0.52)),
+    var(--bg-image) center / cover no-repeat fixed,
+    repeating-linear-gradient(90deg, transparent 0, transparent 79px, rgba(153, 206, 176, 0.018) 80px),
+    repeating-linear-gradient(0deg, transparent 0, transparent 79px, rgba(153, 206, 176, 0.018) 80px);
+}
+
+.home-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(85, 235, 167, 0.025) 1px, transparent 1px),
+    linear-gradient(rgba(85, 235, 167, 0.018) 1px, transparent 1px);
+  background-size: 80px 80px;
+  mask-image: radial-gradient(circle at 50% 43%, black 0%, transparent 68%);
 }
 
 .home-rail,
@@ -92,7 +106,8 @@ button:focus-visible, input:focus-visible {
   min-height: 100dvh;
   padding: 16px 0;
   border-right: 1px solid var(--rail-divider);
-  background: var(--rail-background);
+  background: linear-gradient(180deg, rgba(8, 16, 11, 0.94), rgba(5, 10, 7, 0.82));
+  backdrop-filter: blur(18px);
 }
 
 .rail-logo,
@@ -106,11 +121,14 @@ button:focus-visible, input:focus-visible {
   width: 44px;
   height: 44px;
   margin-bottom: 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  background: var(--solid-surface);
+  border: 1px solid rgba(85, 235, 167, 0.34);
+  border-radius: 14px;
+  background:
+    radial-gradient(circle at 50% 20%, rgba(85, 235, 167, 0.18), transparent 58%),
+    var(--solid-surface);
   color: var(--accent-green);
   font: 600 20px Inter, sans-serif;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.22), inset 0 0 18px rgba(85, 235, 167, 0.05);
 }
 
 .rail-navigation {
@@ -127,14 +145,17 @@ button:focus-visible, input:focus-visible {
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: 180ms ease;
 }
 
 .rail-button:hover,
 .rail-button:focus-visible,
 .rail-button.is-active {
-  border-color: var(--border-strong);
-  background: var(--solid-surface);
+  border-color: rgba(85, 235, 167, 0.28);
+  background: linear-gradient(145deg, rgba(85, 235, 167, 0.12), rgba(85, 235, 167, 0.025));
   color: var(--accent-green);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  transform: translateY(-1px);
 }
 
 .rail-spacer { flex: 1; }
@@ -165,7 +186,8 @@ button:focus-visible, input:focus-visible {
   align-items: center;
   gap: clamp(8px, 1.5vh, 24px);
   min-width: 0;
-  border-bottom: 1px solid rgba(28, 46, 36, 0.65);
+  border-bottom: 1px solid rgba(139, 190, 160, 0.09);
+  background: linear-gradient(90deg, transparent, rgba(11, 23, 16, 0.22), transparent);
 }
 
 .home-wordmark {
@@ -654,7 +676,17 @@ button:focus-visible, input:focus-visible {
   padding: 16px;
   border: 1px solid var(--border-default);
   border-radius: var(--card-radius);
-  background: var(--card-surface);
+  background:
+    linear-gradient(145deg, rgba(20, 42, 29, 0.42), rgba(8, 16, 11, 0.72)),
+    var(--card-surface);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.16), inset 0 1px rgba(255, 255, 255, 0.018);
+  transition: border-color 180ms ease, transform 180ms ease, background 180ms ease;
+}
+
+.home-card:hover {
+  border-color: rgba(85, 235, 167, 0.22);
+  transform: translateY(-2px);
   color: var(--text-primary);
   text-align: left;
 }
@@ -782,11 +814,46 @@ button:focus-visible, input:focus-visible {
   text-align: center;
 }
 
+.core-column::before {
+  content: "";
+  width: min(520px, 58vw);
+  height: 1px;
+  margin-bottom: clamp(2px, 1vh, 10px);
+  background: linear-gradient(90deg, transparent, rgba(85, 235, 167, 0.28), transparent);
+}
+
 .core-column h1 {
   margin: 0;
   color: var(--text-primary);
-  font: 600 clamp(22px, 2.4vw, 30px)/1.2 Inter, sans-serif;
-  letter-spacing: -0.5px;
+  font: 600 clamp(24px, 2.8vw, 38px)/1.08 Inter, sans-serif;
+  letter-spacing: -1.3px;
+  text-shadow: 0 10px 38px rgba(85, 235, 167, 0.08);
+}
+
+.core-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+  color: var(--text-muted);
+  font: 500 9px "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  letter-spacing: 1.8px;
+}
+
+.core-kicker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-green);
+  box-shadow: 0 0 14px rgba(85, 235, 167, 0.75);
+  animation: pulse 2.4s ease-in-out infinite;
+}
+
+.core-subtitle {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: clamp(12px, 1vw, 15px);
+  letter-spacing: 0.15px;
 }
 
 .jarvis-home .home-core-button {
@@ -800,6 +867,7 @@ button:focus-visible, input:focus-visible {
   border: 0;
   border-radius: 50%;
   background: transparent;
+  filter: drop-shadow(0 30px 55px rgba(0, 0, 0, 0.34));
 }
 
 .core-artwork {
@@ -971,9 +1039,11 @@ button:focus-visible, input:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 4px;
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  background: rgba(7, 13, 9, 0.94);
+  border: 1px solid rgba(85, 235, 167, 0.24);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(14, 27, 19, 0.96), rgba(7, 13, 9, 0.96));
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.22), inset 0 1px rgba(255, 255, 255, 0.02);
+  backdrop-filter: blur(16px);
 }
 
 .home-chat-composer input {
@@ -1016,7 +1086,10 @@ button:focus-visible, input:focus-visible {
   padding: 0 16px;
   border: 1px solid var(--border-pill);
   border-radius: 999px;
-  background: rgba(13, 23, 18, 0.65);
+  background: linear-gradient(180deg, rgba(18, 31, 23, 0.82), rgba(10, 18, 13, 0.82));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.12);
+  backdrop-filter: blur(12px);
+  transition: 180ms ease;
   color: var(--text-chip);
   cursor: pointer;
   font-size: 14px;

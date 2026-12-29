@@ -95,7 +95,7 @@ async def test_ai_provider(provider: str, request: Request) -> dict[str, object]
         raise HTTPException(status_code=404, detail="Unknown AI provider.")
     if request.app.state.settings.local_only and provider != "ollama":
         raise HTTPException(status_code=409, detail="Cloud providers are disabled while LOCAL_ONLY=true.")
-    return await manager.router.health(provider)
+    return await manager.router.test_provider(provider)
 
 
 @router.put("/ai/provider")

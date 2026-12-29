@@ -35,7 +35,7 @@ from app.config import AI_PROVIDER_MODEL_FIELDS, Settings, get_settings
 from app.database.base import Base
 from app.database.migrations import upgrade_calling_schema
 from app.database.session import create_database_engine, create_session_factory
-from app.models import AssistantProfile
+from app.models import AssistantProfile, PasskeyCredential
 from app.models.conversation import Conversation, Message
 from app.voice.audio_manager import AudioManager
 from app.voice.text_to_speech import TextToSpeech
@@ -113,7 +113,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             Base.metadata.create_all(
                 bind=engine,
-                tables=[Conversation.__table__, Message.__table__],
+                tables=[
+                    Conversation.__table__,
+                    Message.__table__,
+                    PasskeyCredential.__table__,
+                ],
             )
             upgrade_calling_schema(app_settings.resolved_database_url())
             database_ready = True
@@ -156,6 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.calling_rate_limiter = CallingRateLimiter()
     app.state.login_rate_limiter = LoginRateLimiter()
     app.state.active_sessions = {}
+    app.state.passkey_challenges = {}
     app.state.private_api_rate_limiter = CallingRateLimiter(limit=120, window_seconds=60)
     app.state.ready = False
 
@@ -168,6 +173,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "/api/auth/session",
             "/api/auth/login",
             "/api/auth/logout",
+            "/api/auth/passkey/authenticate/options",
+            "/api/auth/passkey/authenticate/verify",
         }
         is_webhook = path.startswith("/api/calling/webhooks/")
         is_private = path.startswith("/api/") and path not in public_paths and not is_webhook

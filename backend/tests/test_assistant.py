@@ -1,6 +1,7 @@
 from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from app.models import AssistantAction, AssistantActionAudit
 
@@ -154,6 +155,34 @@ def test_provider_and_model_selection_restore_after_restart(client, monkeypatch)
             "/api/auth/login",
             json={"password": "test-password-for-jarvis"},
         ).status_code == 200
+
+
+def test_claude_can_be_selected_and_provider_tested(client, monkeypatch) -> None:
+    settings = client.app.state.settings
+    settings.local_only = False
+    settings.claude_api_key = SecretStr("test-claude-key")
+    router = client.app.state.ai_manager.router
+    monkeypatch.setattr(
+        router,
+        "test_provider",
+        AsyncMock(
+            return_value={
+                "provider": "claude",
+                "state": "connected",
+                "configured": True,
+                "available": True,
+                "model": "claude-sonnet-5-6",
+                "models": ["claude-sonnet-5-6"],
+            }
+        ),
+    )
+
+    selected = client.put("/api/ai/provider", json={"provider": "claude"})
+    tested = client.post("/api/ai/providers/claude/test")
+
+    assert selected.status_code == 200
+    assert tested.status_code == 200
+    assert tested.json()["available"] is True
 
 
 def test_local_only_overrides_a_persisted_cloud_provider(client) -> None:

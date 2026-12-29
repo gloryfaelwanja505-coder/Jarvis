@@ -79,6 +79,7 @@ def test_private_api_fails_closed_when_password_is_not_configured(tmp_path, monk
         assert client.get("/api/auth/session").json() == {
             "configured": False,
             "authenticated": False,
+            "passkey_available": False,
         }
         assert client.get("/api/memory").status_code == 503
 
